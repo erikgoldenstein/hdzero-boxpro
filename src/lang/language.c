@@ -62,32 +62,31 @@ int init_callback(const char* section, const char* key, const char* value, void*
 }
 
 void language_init() {
-    for (size_t i = 0; i < ARRAY_SIZE(languages); i++) {
-        char fileName[256];
-        sprintf(fileName, "%s/%s.ini", LANG_FOLDER, languages[i].code);
-
-        INI_FILETYPE file;
-        if (!ini_openread(fileName, &file)) {
-            LOGE("Failed to open %s", fileName);
-            languages[i].translations = NULL;
-            continue;
-        }
-
-        // Load translations
-        translate_t* translations = malloc(TRANSLATE_STRING_NUM * sizeof(translate_t));
-        struct CallbackPayload payload = {.index = 0};
-        ini_browse(init_callback, &payload, fileName);
-
-        // Copy translations
-        memcpy(translations, payload.translations, sizeof(payload.translations));
-        languages[i].translations = translations;
-
-        for (size_t index = 0; index < TRANSLATE_STRING_NUM; index++) {
-            LOGD("%s: %s", languages[i].translations[index].in_english, languages[i].translations[index].translate);
-        }
-
-        ini_close(&file);
+    lang_e active = g_setting.language.lang;
+    if (active == LANG_ENGLISH_DEFAULT || active >= LANG_END) {
+        return;
     }
+
+    char fileName[256];
+    sprintf(fileName, "%s/%s.ini", LANG_FOLDER, languages[active].code);
+
+    INI_FILETYPE file;
+    if (!ini_openread(fileName, &file)) {
+        LOGE("Failed to open %s", fileName);
+        languages[active].translations = NULL;
+        return;
+    }
+
+    // Load only active language translations
+    translate_t *translations = malloc(TRANSLATE_STRING_NUM * sizeof(translate_t));
+    struct CallbackPayload payload = {.index = 0};
+    ini_browse(init_callback, &payload, fileName);
+
+    // Copy translations
+    memcpy(translations, payload.translations, sizeof(payload.translations));
+    languages[active].translations = translations;
+
+    ini_close(&file);
 }
 
 const char *translate_string(const char *str, lang_e lang) {
@@ -95,6 +94,8 @@ const char *translate_string(const char *str, lang_e lang) {
         return str;
 
     const struct Language * const language = &languages[lang];
+    if (language->translations == NULL)
+        return str;
     const size_t keyLength = strlen(str);
     // search str translate
     for (int i = 0; i < TRANSLATE_STRING_NUM; i++) {

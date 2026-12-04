@@ -1149,7 +1149,9 @@ static void page_wifi_on_right_button(bool is_short) {
 }
 
 void page_wifi_post_bootup_action(void (*complete_callback)()) {
-    page_wifi_update_settings();
+    if (g_setting.wifi.enable || g_setting.wifi.ssh) {
+        page_wifi_update_settings();
+    }
 
     if (complete_callback != NULL) {
         complete_callback();

@@ -98,9 +98,10 @@ void app_switch_to_analog(bool is_avin) {
     g_setting.autoscan.last_source = is_avin ? SETTING_AUTOSCAN_SOURCE_AV_IN : SETTING_AUTOSCAN_SOURCE_AV_MODULE;
     ini_putl("autoscan", "last_source", g_setting.autoscan.last_source, SETTING_INI);
 
-    // usleep(300*1000);
-    sleep(1);
-    system_script(REC_STOP_LIVE);
+    if (dvr_is_recording || g_setting.wifi.enable) {
+        sleep(1);
+        system_script(REC_STOP_LIVE);
+    }
 }
 
 void app_switch_to_hdmi_in() {

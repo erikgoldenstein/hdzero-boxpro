@@ -116,6 +116,13 @@ static osd_font_t osd_font_hd;
 static osd_font_t osd_font_fhd;
 
 static lv_obj_t *analog_rssi_bar;
+static bool fc_osd_ready[2] = {false, false};
+static bool embedded_osd_ready[2] = {false, false};
+static const uint16_t FC_OSD_OFFSET_X = 20;
+static const uint16_t FC_OSD_OFFSET_Y = 40;
+
+static void fc_osd_init(uint8_t fhd, uint16_t OFFSET_X, uint16_t OFFSET_Y);
+static void embedded_osd_init(uint8_t fhd);
 
 void osd_llock_show(bool bShow) {
     char buf[128];
@@ -693,17 +700,19 @@ void osd_hdzero_update(void) {
         osd_battery_low_show();
     }
 
-    osd_resource_path(buf, "ant%d.bmp", is_fhd, RSSI2Ant(rx_status[0].rx_rssi[1]));
-    lv_img_set_src(g_osd_hdzero.ant0[is_fhd], buf);
+    if (showRXOSD && source_is_hdzero) {
+        osd_resource_path(buf, "ant%d.bmp", is_fhd, RSSI2Ant(rx_status[0].rx_rssi[1]));
+        lv_img_set_src(g_osd_hdzero.ant0[is_fhd], buf);
 
-    osd_resource_path(buf, "ant%d.bmp", is_fhd, RSSI2Ant(rx_status[0].rx_rssi[0]));
-    lv_img_set_src(g_osd_hdzero.ant1[is_fhd], buf);
+        osd_resource_path(buf, "ant%d.bmp", is_fhd, RSSI2Ant(rx_status[0].rx_rssi[0]));
+        lv_img_set_src(g_osd_hdzero.ant1[is_fhd], buf);
 
-    osd_resource_path(buf, "ant%d.bmp", is_fhd, RSSI2Ant(rx_status[1].rx_rssi[1]));
-    lv_img_set_src(g_osd_hdzero.ant2[is_fhd], buf);
+        osd_resource_path(buf, "ant%d.bmp", is_fhd, RSSI2Ant(rx_status[1].rx_rssi[1]));
+        lv_img_set_src(g_osd_hdzero.ant2[is_fhd], buf);
 
-    osd_resource_path(buf, "ant%d.bmp", is_fhd, RSSI2Ant(rx_status[1].rx_rssi[0]));
-    lv_img_set_src(g_osd_hdzero.ant3[is_fhd], buf);
+        osd_resource_path(buf, "ant%d.bmp", is_fhd, RSSI2Ant(rx_status[1].rx_rssi[0]));
+        lv_img_set_src(g_osd_hdzero.ant3[is_fhd], buf);
+    }
 
     if (showRXOSD && source_is_hdzero && g_setting.osd.element[OSD_GOGGLE_ANT0].show)
         lv_obj_clear_flag(g_osd_hdzero.ant0[is_fhd], LV_OBJ_FLAG_HIDDEN);
@@ -731,14 +740,30 @@ void osd_hdzero_update(void) {
     }
 }
 
+// UNCERTAIN / UNTESTED: Lazy FC OSD initialization skips loading two BMP font
+// sheets from JFFS2 and creating 1,800 lv_img widgets on boot when only analog
+// mode is used. When first triggered (by HDZero MSP or ELRS OSD), tiles are
+// moved behind embedded goggle OSD via lv_obj_move_background() under
+// lvgl_mutex; verify Z-order and first-frame latency when switching to HDZero/ELRS.
+static void ensure_fc_osd_ready(uint8_t fhd) {
+    fhd &= 1;
+    if (fc_osd_ready[fhd])
+        return;
+    fc_osd_init(fhd, FC_OSD_OFFSET_X, FC_OSD_OFFSET_Y);
+    fc_osd_ready[fhd] = true;
+}
+
 int osd_clear(void) {
     clear_screen();
     elrs_clear_osd();
-    osd_signal_update();
+    if (fc_osd_ready[is_fhd]) {
+        osd_signal_update();
+    }
     return 0;
 }
 
 static int draw_osd_on_screen(uint8_t row, uint8_t col) {
+    ensure_fc_osd_ready(is_fhd);
     pthread_mutex_lock(&lvgl_mutex);
     int index = osd_buf_shadow[row][col];
     if (is_fhd)
@@ -860,12 +885,9 @@ static void fc_osd_init(uint8_t fhd, uint16_t OFFSET_X, uint16_t OFFSET_Y) {
             img_arr[fhd][i][j] = lv_img_create(scr_osd[fhd]);
             lv_obj_set_size(img_arr[fhd][i][j], osd_width, osd_height);
             lv_obj_set_pos(img_arr[fhd][i][j], j * osd_width + OFFSET_X, i * osd_height + OFFSET_Y);
+            lv_obj_move_background(img_arr[fhd][i][j]);
             pthread_mutex_unlock(&lvgl_mutex);
         }
-    }
-
-    if (!fhd) {
-        osd_analog_rssi_create();
     }
 }
 
@@ -885,10 +907,18 @@ static void create_osd_scr(void) {
 }
 
 int osd_init(void) {
-    const uint16_t OFFSET_X = 20;
-    const uint16_t OFFSET_Y = 40;
-
     is_fhd = 0;
+    g_fc_variant_type = FC_VARIANT_BTFL;
+    clock_format_offsets[OSD_RESOURCE_720] = 150;
+    clock_format_offsets[OSD_RESOURCE_1080] = 100;
+
+    for (int i = 0; i < HD_VMAX; i++) {
+        for (int j = 0; j < HD_HMAX; j++) {
+            osd_buf_shadow[i][j] = 0x20;
+            fc_osd[i][j] = 0x20;
+            elrs_osd[i][j] = 0x20;
+        }
+    }
 
     // Update clock
     rtc_get_clock_osd_str(clock_date, sizeof(clock_date),
@@ -897,19 +927,24 @@ int osd_init(void) {
 
     create_osd_scr();
 
-    fc_osd_init(0, OFFSET_X, OFFSET_Y);
+    // Defer heavy MSP FC OSD font BMP load + 1800 lv_img widgets until first needed.
+    // Analog mode only needs the 720p embedded goggle OSD + analog RSSI bar.
+    osd_analog_rssi_create();
     embedded_osd_init(0);
+    embedded_osd_ready[0] = true;
 
-    fc_osd_init(1, OFFSET_X, OFFSET_Y);
-    embedded_osd_init(1);
-
-    sem_init(&osd_semaphore, 0, 1);
+    sem_init(&osd_semaphore, 0, 0);
 
     return 0;
 }
 
 void osd_fhd(uint8_t fhd) {
+    fhd &= 1;
     is_fhd = fhd;
+    if (!embedded_osd_ready[fhd]) {
+        embedded_osd_init(fhd);
+        embedded_osd_ready[fhd] = true;
+    }
 }
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -1073,7 +1108,9 @@ void osd_shadow_clear(void) {
         for (int j = 0; j < HD_HMAX; j++) {
             if (osd_buf_shadow[i][j] != 0x20) {
                 osd_buf_shadow[i][j] = 0x20;
-                draw_osd_on_screen(i, j);
+                if (fc_osd_ready[is_fhd]) {
+                    draw_osd_on_screen(i, j);
+                }
             }
         }
     }
