@@ -1,5 +1,8 @@
 #include "it66021.h"
 
+#include <pthread.h>
+#include <stdatomic.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -15,6 +18,9 @@
 #include "lcd.h"
 
 #define ADDR_IT66021_RING 0x70
+
+static pthread_mutex_t it66021_init_mutex = PTHREAD_MUTEX_INITIALIZER;
+static atomic_bool it66021_ready = false;
 
 void IT66021_Mask_WR(uint8_t is_ring, uint8_t addr, uint8_t mask, uint8_t wdat) {
     uint8_t temp;
@@ -67,11 +73,18 @@ void IT66021_srst() {
     I2C_L_Write(ADDR_IT66021, 0x10, 0xFF);
 }
 
-void IT66021_close() {
-    DM5680_ResetHDMI_RX(0);
+bool IT66021_is_ready() {
+    return atomic_load(&it66021_ready);
 }
 
-void IT66021_init() {
+void IT66021_close() {
+    pthread_mutex_lock(&it66021_init_mutex);
+    atomic_store(&it66021_ready, false);
+    DM5680_ResetHDMI_RX(0);
+    pthread_mutex_unlock(&it66021_init_mutex);
+}
+
+static void IT66021_init_locked() {
     DM5680_ResetHDMI_RX(0);
     usleep(1000);
     DM5680_ResetHDMI_RX(1);
@@ -205,10 +218,30 @@ void IT66021_init() {
 
     usleep(1000);
     IT66021_edid();
+    atomic_store(&it66021_ready, true);
+}
+
+void IT66021_init() {
+    pthread_mutex_lock(&it66021_init_mutex);
+    IT66021_init_locked();
+    pthread_mutex_unlock(&it66021_init_mutex);
+}
+
+void IT66021_ensure_init() {
+    if (atomic_load(&it66021_ready))
+        return;
+    pthread_mutex_lock(&it66021_init_mutex);
+    if (!atomic_load(&it66021_ready)) {
+        IT66021_init_locked();
+    }
+    pthread_mutex_unlock(&it66021_init_mutex);
 }
 
 int IT66021_Sig_det() {
     uint8_t st;
+
+    if (!atomic_load(&it66021_ready))
+        return 0;
 
     IT66021_Mask_WR(0, 0x0f, 0x03, 0x00);
     st = I2C_L_Read(ADDR_IT66021, 0x99);
@@ -341,6 +374,8 @@ void IT66021_edid() {
 }
 
 void IT66021_Set_Pclk(int inv) {
+    if (!atomic_load(&it66021_ready))
+        return;
     if (inv)
         I2C_L_Write(ADDR_IT66021, 0x50, 0xA2);
     else

@@ -5,6 +5,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>
+#ifndef EMULATOR_BUILD
+#include <fcntl.h>
+#include <sys/ioctl.h>
+#endif
 
 #include <log/log.h>
 
@@ -29,6 +33,7 @@
 #include "tp2825.h"
 #include "uart.h"
 #include "ui/ui_porting.h"
+#include "util/filesystem.h"
 #include "util/system.h"
 
 /////////////////////////////////////////////////////////////////////////
@@ -156,8 +161,10 @@ uint8_t pclk_phase_write_file(char *file_path, uint32_t phase_p[]) {
 void pclk_phase_load_system() {
     uint8_t i;
 
-    system_exec("cp /mnt/extsd/pclk_phase.cfg /etc/pclk_phase.cfg");
-    system_exec("rm /mnt/extsd/pclk_phase.cfg");
+    if (fs_file_exists("/mnt/extsd/pclk_phase.cfg")) {
+        system_exec("cp /mnt/extsd/pclk_phase.cfg /etc/pclk_phase.cfg");
+        system_exec("rm /mnt/extsd/pclk_phase.cfg");
+    }
 
     if (pclk_phase_read_file("/etc/pclk_phase.cfg")) {
         // if no .cfg file, write it.
@@ -211,14 +218,12 @@ DCLK_DLY_NUM[5:0]
 void vdpo_sync_ctrl_set(bool dclk_invert, bool dclk_dly_en, uint8_t dvlk_dly_num) {
     const uint32_t addr = 0x06542008;
     uint32_t dat = 0x00000003;
-    char buf[32];
 
     dat |= (dclk_invert << 3);
     dat |= (dvlk_dly_num << 4);
     dat |= (dclk_dly_en << 10);
 
-    snprintf(buf, sizeof(buf), "aww 0x%08x 0x%08x", addr, dat);
-    system_exec(buf);
+    reg_write32(addr, dat);
 }
 
 /*
@@ -230,23 +235,22 @@ default value : 9
 void csic_pclk_dly_set(uint8_t pclk_dly_num) {
     const uint32_t addr = 0x06601500;
     uint32_t dat = pclk_dly_num;
-    char buf[32];
 
-    snprintf(buf, sizeof(buf), "aww 0x%08x 0x%08x", addr, dat);
-    system_exec(buf);
+    reg_write32(addr, dat);
 }
 
 void csic_pclk_invert_set(uint8_t is_invert) {
     const uint32_t addr = 0x06601004;
     uint32_t dat = is_invert ? 0x010000A0 : 0x010100A0;
-    char buf[32];
 
-    snprintf(buf, sizeof(buf), "aww 0x%08x 0x%08x", addr, dat);
-    system_exec(buf);
+    reg_write32(addr, dat);
 }
+
+static video_source_t last_pclk_source = VIDEO_SOURCE_MENU_UI;
 
 void pclk_phase_set(video_source_t source) {
     LOGI("pclk_phase_set %d", pclk_phase[source]);
+    last_pclk_source = source;
     // bit[0] hdmi in
     IT66021_Set_Pclk((pclk_phase[source] >> 0) & 1);
 
@@ -261,6 +265,12 @@ void pclk_phase_set(video_source_t source) {
 
     // bit [5:4] hdmi out  bit[7]
     IT66121_set_phase((pclk_phase[source] >> 4) & 3, (pclk_phase[source] >> 7) & 1);
+}
+
+void hardware_sync_hdmi_out_phase() {
+    pthread_mutex_lock(&hardware_mutex);
+    IT66121_set_phase((pclk_phase[last_pclk_source] >> 4) & 3, (pclk_phase[last_pclk_source] >> 7) & 1);
+    pthread_mutex_unlock(&hardware_mutex);
 }
 void hw_stat_init() {
     g_hw_stat.source_mode = SOURCE_MODE_UI;
@@ -529,7 +539,7 @@ void Display_HDZ_t(int mode, int is_43) {
     Display_VO_SWITCH(1);
     LCD_display(1);
     I2C_Write(ADDR_FPGA, 0x8C, 0x01);
-    system_exec("aww 0x06542018 0x00000044"); // disable horizontal chroma FIR filter.
+    reg_write32(0x06542018, 0x00000044); // disable horizontal chroma FIR filter.
 }
 
 void Display_HDZ(int mode, int is_43) {
@@ -589,7 +599,7 @@ void Display_UI_init() {
     pclk_phase_set(VIDEO_SOURCE_MENU_UI);
 
     LCD_display(1);
-    system_exec("aww 0x06542018 0x00000044"); // disable horizontal chroma FIR filter.
+    reg_write32(0x06542018, 0x00000044); // disable horizontal chroma FIR filter.
 }
 
 void Display_UI() {
@@ -656,18 +666,80 @@ int HDZERO_detect() // return = 1: vtmg to V536 changed
     return ret;
 }
 
+// UNCERTAIN / UNTESTED: Direct /dev/disp ioctl switch avoids fork+exec of
+// `dispw -s vdpo <mode>` (~20-40ms). The ABI constants below come from
+// lib/linux/include/video/sunxi_display2.h, and we probe screens 0..2 via
+// DISP_GET_OUTPUT to locate whichever screen owns DISP_OUTPUT_TYPE_VDPO before
+// switching (falling back to `dispw` on any error). However, without inspecting
+// the proprietary `dispw` binary on a live BoxPro, it is uncertain whether
+// `dispw` also adjusts DE layer/scaler config beyond DISP_DEVICE_SWITCH.
+// Set FAST_VDPO_IOCTL to 0 if OSD scaling/alignment looks wrong on hardware.
+#define FAST_VDPO_IOCTL 1
+
+static void vdpo_switch_mode(unsigned int tv_mode, const char *dispw_mode) {
+#if FAST_VDPO_IOCTL && !defined(EMULATOR_BUILD)
+    enum {
+        SUNXI_DISP_DEVICE_SWITCH = 0x0F,
+        SUNXI_DISP_GET_OUTPUT = 0x10,
+        SUNXI_DISP_OUTPUT_TYPE_VDPO = 16,
+    };
+    struct sunxi_disp_output {
+        unsigned int type;
+        unsigned int mode;
+    };
+
+    static int disp_fd = -1;
+    static int vdpo_screen = -1;
+
+    if (disp_fd < 0) {
+        disp_fd = open("/dev/disp", O_RDWR);
+    }
+    if (disp_fd >= 0) {
+        if (vdpo_screen < 0) {
+            for (unsigned int scr = 0; scr < 3; scr++) {
+                struct sunxi_disp_output out = {0, 0};
+                unsigned long qarg[3] = {scr, (unsigned long)&out, 0};
+                if (ioctl(disp_fd, SUNXI_DISP_GET_OUTPUT, qarg) == 0 &&
+                    out.type == SUNXI_DISP_OUTPUT_TYPE_VDPO) {
+                    vdpo_screen = (int)scr;
+                    break;
+                }
+            }
+        }
+        if (vdpo_screen >= 0) {
+            struct sunxi_disp_output cur = {0, 0};
+            unsigned long qarg[3] = {(unsigned long)vdpo_screen, (unsigned long)&cur, 0};
+            if (ioctl(disp_fd, SUNXI_DISP_GET_OUTPUT, qarg) == 0 &&
+                cur.type == SUNXI_DISP_OUTPUT_TYPE_VDPO &&
+                cur.mode == tv_mode) {
+                return;
+            }
+            unsigned long sarg[3] = {(unsigned long)vdpo_screen, SUNXI_DISP_OUTPUT_TYPE_VDPO, tv_mode};
+            if (ioctl(disp_fd, SUNXI_DISP_DEVICE_SWITCH, sarg) == 0) {
+                return;
+            }
+        }
+    }
+#else
+    (void)tv_mode;
+#endif
+    char cmd[48];
+    snprintf(cmd, sizeof(cmd), "dispw -s vdpo %s", dispw_mode);
+    system_exec(cmd);
+}
+
 void AV_Mode_Switch_fpga(int is_pal) {
     if (is_pal) {
-        system_exec("dispw -s vdpo 720p50");
+        vdpo_switch_mode(4 /* DISP_TV_MOD_720P_50HZ */, "720p50");
         g_hw_stat.vdpo_tmg = VDPO_TMG_720P50;
         I2C_Write(ADDR_FPGA, 0x80, 0x10);
     } else {
-        system_exec("dispw -s vdpo 720p60");
+        vdpo_switch_mode(5 /* DISP_TV_MOD_720P_60HZ */, "720p60");
         g_hw_stat.vdpo_tmg = VDPO_TMG_720P60;
         I2C_Write(ADDR_FPGA, 0x80, 0x00);
     }
     I2C_Write(ADDR_FPGA, 0x06, 0x0F);
-    system_exec("aww 0x06542018 0x00000044"); // disable horizontal chroma FIR filter.
+    reg_write32(0x06542018, 0x00000044); // disable horizontal chroma FIR filter.
     pclk_phase_set(VIDEO_SOURCE_AV_IN);
 }
 
@@ -682,13 +754,27 @@ void AV_Mode_Switch(int is_pal) {
 void Source_AV(uint8_t sel) // 0=rtc6715; 1=AV_in
 {
     pthread_mutex_lock(&hardware_mutex);
-    LCD_display(0);
-    I2C_Write(ADDR_FPGA, 0x8C, 0x00);
 
+    // Power on RTC6715 before LCD_display(0) so its 100ms stabilization
+    // overlaps with the mandatory 150ms LCD power-down sequence.
     g_hw_stat.av_chid = sel;
     if (sel == 0) {
         RTC6715_Open(1);
-        usleep(100 * 1000);
+    }
+
+    LCD_display(0);
+    I2C_Write(ADDR_FPGA, 0x8C, 0x00);
+    // UNCERTAIN / UNTESTED: On fast_analog_boot, Display_UI_init() is skipped to
+    // avoid a redundant ~600ms LCD power cycle. MFPGA_Pattern(0,0,0) and FPGA
+    // reg 0x8e=0x84 were copied from Display_UI_init() here so the boot logo is
+    // cleared and FPGA config matches UI->AV transitions. If cold-boot analog
+    // video ever shows residual boot-logo artifacts or OSD chroma-key glitches,
+    // verify whether FPGA reg 0x8d or 0x84 needs an earlier write before LCD_display(1).
+    MFPGA_Pattern(0, 0, 0);
+    I2C_Write(ADDR_FPGA, 0x8e, 0x84);
+
+    if (sel == 0) {
+        RTC6715_WaitReady();
         RTC6715_SetCH(g_setting.source.analog_channel - 1);
     }
 
@@ -697,8 +783,6 @@ void Source_AV(uint8_t sel) // 0=rtc6715; 1=AV_in
 
     AV_Mode_Switch_fpga(g_setting.source.analog_format);
     g_hw_stat.av_pal = g_setting.source.analog_format;
-
-    pclk_phase_set(VIDEO_SOURCE_AV_IN);
 
     HDZero_Close();
 
@@ -828,6 +912,7 @@ int AV_in_detect() // return = 1: vtmg to V536 changed
 }
 
 void Source_HDMI_in() {
+    IT66021_ensure_init();
     pthread_mutex_lock(&hardware_mutex);
     LCD_display(0);
     I2C_Write(ADDR_FPGA, 0x8C, 0x00);
@@ -850,6 +935,10 @@ int HDMI_in_detect() {
     static int last_vld = 0;
     int vtmg, cs, freq_ref;
     int ret = 0;
+
+    if (!IT66021_is_ready()) {
+        return 0;
+    }
 
     pthread_mutex_lock(&hardware_mutex);
 

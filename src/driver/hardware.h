@@ -106,6 +106,7 @@ int Get_VideoLatancy_status(); // ret: 0=unlocked, 1=locked
 int Get_HAN_status();          // ret: 0=error; 1=ok
 
 void pclk_phase_init();
+void hardware_sync_hdmi_out_phase();
 
 #ifdef __cplusplus
 }

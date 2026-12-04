@@ -1,7 +1,9 @@
 #include "rtc6715.h"
 
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <log/log.h>
@@ -12,7 +14,17 @@
 #include "gpadc.h"
 #include "i2c.h"
 
+#define RTC6715_POWER_SETTLE_US (100 * 1000)
+
 static uint8_t rtc6715_rssi;
+static bool rtc6715_powered = false;
+static uint64_t rtc6715_power_on_us = 0;
+
+static uint64_t monotonic_us(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000ULL + (uint64_t)(ts.tv_nsec / 1000);
+}
 uint32_t MM_Read(uint8_t addr) {
     uint32_t rdat;
 
@@ -65,9 +77,31 @@ void MM_Write(uint8_t addr, uint32_t dat) {
 }
 
 void RTC6715_Open(int on) {
-    gpio_set(GPIO_RTC6715_ON, on);
-    gpadc_on(on);
-    LOGI("RTC6715_Open:%d", on);
+    if (on) {
+        if (!rtc6715_powered) {
+            gpio_set(GPIO_RTC6715_ON, 1);
+            gpadc_on(1);
+            rtc6715_powered = true;
+            rtc6715_power_on_us = monotonic_us();
+            LOGI("RTC6715_Open:1");
+        }
+    } else {
+        gpio_set(GPIO_RTC6715_ON, 0);
+        gpadc_on(0);
+        rtc6715_powered = false;
+        rtc6715_power_on_us = 0;
+        LOGI("RTC6715_Open:0");
+    }
+}
+
+void RTC6715_WaitReady(void) {
+    if (!rtc6715_powered) {
+        return;
+    }
+    uint64_t elapsed = monotonic_us() - rtc6715_power_on_us;
+    if (elapsed < RTC6715_POWER_SETTLE_US) {
+        usleep((useconds_t)(RTC6715_POWER_SETTLE_US - elapsed));
+    }
 }
 
 void RTC6715_SetCH(int ch) {

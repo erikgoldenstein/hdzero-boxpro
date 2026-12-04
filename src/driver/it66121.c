@@ -2,17 +2,29 @@
 #include "../core/common.hh"
 #include "dm5680.h"
 #include "i2c.h"
+#include <pthread.h>
+#include <stdatomic.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>
 
 uint8_t it66121_vi_phase = 0;
+static pthread_mutex_t it66121_init_mutex = PTHREAD_MUTEX_INITIALIZER;
+static atomic_bool it66121_ready = false;
 
-void IT66121_close() {
-    DM5680_ResetHDMI_TX(0);
+bool IT66121_is_ready() {
+    return atomic_load(&it66121_ready);
 }
 
-void IT66121_init() {
+void IT66121_close() {
+    pthread_mutex_lock(&it66121_init_mutex);
+    atomic_store(&it66121_ready, false);
+    DM5680_ResetHDMI_TX(0);
+    pthread_mutex_unlock(&it66121_init_mutex);
+}
+
+static void IT66121_init_locked() {
     DM5680_ResetHDMI_TX(0);
     usleep(1000);
     DM5680_ResetHDMI_TX(1);
@@ -118,10 +130,30 @@ void IT66121_init() {
     I2C_R_Write(ADDR_IT66121, 0x61, 0x02);
     I2C_R_Write(ADDR_IT66121, 0xc1, 0x00);
     I2C_R_Write(ADDR_IT66121, 0xc6, 0x03);
+    atomic_store(&it66121_ready, true);
+}
+
+void IT66121_init() {
+    pthread_mutex_lock(&it66121_init_mutex);
+    IT66121_init_locked();
+    pthread_mutex_unlock(&it66121_init_mutex);
+}
+
+void IT66121_ensure_init() {
+    if (atomic_load(&it66121_ready))
+        return;
+    pthread_mutex_lock(&it66121_init_mutex);
+    if (!atomic_load(&it66121_ready)) {
+        IT66121_init_locked();
+    }
+    pthread_mutex_unlock(&it66121_init_mutex);
 }
 
 void IT66121_set_phase(uint8_t phase, uint8_t inv) {
     uint8_t rdat;
+
+    if (!atomic_load(&it66121_ready))
+        return;
 
     inv &= 1;
     I2C_R_Write(ADDR_IT66121, 0x59, 0x40 | (inv << 3));
