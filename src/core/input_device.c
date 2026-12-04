@@ -600,7 +600,9 @@ void input_device_init() {
             LOGI("opened %s", buf);
         }
     }
-    app_state_push(APP_STATE_MAINMENU);
+    if (g_app_state != APP_STATE_VIDEO) {
+        app_state_push(APP_STATE_MAINMENU);
+    }
 #else
     if (SDL_Init(SDL_INIT_VIDEO) != 0) {
         printf("Error initializing SDL: %s\n", SDL_GetError());

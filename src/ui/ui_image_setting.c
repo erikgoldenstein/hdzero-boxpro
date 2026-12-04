@@ -185,10 +185,12 @@ void ims_init(void) {
     ims_page_init(defs);
     g_bShowIMS = false;
 
-    LCD_Brightness(defs[0]);
+    if (g_source_info.source != SOURCE_AV_MODULE) {
+        LCD_Brightness(defs[0]);
+        Set_Contrast(defs[3]);
+    }
     Set_Brightness(defs[1]);
     Set_Saturation(defs[2]);
-    Set_Contrast(defs[3]);
 }
 
 void ims_save() {

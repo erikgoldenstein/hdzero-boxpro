@@ -5,6 +5,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <log/log.h>
@@ -21,6 +22,7 @@ SDL_mutex *global_sdl_mutex;
 #include "bmi270/accel_gyro.h"
 #include "core/app_state.h"
 #include "core/common.hh"
+#include "core/dvr.h"
 #include "core/elrs.h"
 #include "core/ht.h"
 #include "core/input_device.h"
@@ -42,6 +44,7 @@ SDL_mutex *global_sdl_mutex;
 #include "driver/lcd.h"
 #include "driver/mcp3021.h"
 #include "driver/rtc.h"
+#include "driver/rtc6715.h"
 #include "driver/tp2825.h"
 #include "ui/page_power.h"
 #include "ui/page_scannow.h"
@@ -55,46 +58,54 @@ SDL_mutex *global_sdl_mutex;
 
 int gif_cnt = 0;
 
-static void *thread_autoscan(void *ptr) {
-    for (;;) {
-        pthread_mutex_lock(&lvgl_mutex);
-        main_menu_show(true);
-        app_state_push(APP_STATE_SUBMENU);
-        submenu_enter();
-        pthread_mutex_unlock(&lvgl_mutex);
+static uint32_t boot_elapsed_ms(const struct timespec *t0) {
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (uint32_t)((now.tv_sec - t0->tv_sec) * 1000 + (now.tv_nsec - t0->tv_nsec) / 1000000);
+}
 
-        if (g_autoscan_exit)
-            goto a_exit;
+static int resolve_boot_source(void) {
+    if (g_setting.autoscan.source == SETTING_AUTOSCAN_SOURCE_LAST)
+        return g_setting.autoscan.last_source;
+    return g_setting.autoscan.source;
+}
 
-        sleep(5);
-
-        if (g_autoscan_exit)
-            goto a_exit;
+// UNCERTAIN / UNTESTED: Deferring BMI270 IMU + head-tracker + IT66021/IT66121
+// HDMI chip initialization to a background thread runs concurrently with
+// thread_peripheral and the main loop. I2C bus access is serialized by
+// i2c_mutex, ht_detect_motion() stays idle until ht_init() creates its POSIX
+// timer, and HDMI_in_detect() checks IT66021_is_ready(). However, on hardware,
+// verify there are no subtle timing interactions if the user enters HDMI In or
+// Head Tracker settings within the first ~1s after power-on.
+static void *thread_deferred_hw_init(void *arg) {
+    (void)arg;
+    enable_bmi270();
+    ht_init();
+    if (g_setting.ht.enable) {
+        ht_enable();
+    } else {
+        ht_disable();
     }
+    head_alarm_init();
 
-a_exit:
-    pthread_exit(NULL);
+    IT66021_ensure_init();
+    if (g_source_info.source != SOURCE_HDMI_IN) {
+        IT66121_ensure_init();
+        hardware_sync_hdmi_out_phase();
+    }
     return NULL;
 }
 
 void start_running(void) {
-    int source;
-    if (g_setting.autoscan.source == SETTING_AUTOSCAN_SOURCE_LAST)
-        source = g_setting.autoscan.last_source;
-    else
-        source = g_setting.autoscan.source;
+    int source = resolve_boot_source();
 
     if (source == SETTING_AUTOSCAN_SOURCE_HDZERO) { // HDZero
         g_source_info.source = SOURCE_HDZERO;
-        // go autoscan only if no dial up/down during initialization
-        if ((g_setting.autoscan.status == SETTING_AUTOSCAN_STATUS_ON) && (g_init_done == 0)) {
-            pthread_t pid;
-            g_autoscan_exit = false;
-            pthread_create(&pid, NULL, thread_autoscan, NULL);
-        } else if (g_setting.autoscan.status == SETTING_AUTOSCAN_STATUS_LAST) {
+        // Boot-time HDZero auto-scan is disabled; go to last channel or main menu.
+        if (g_setting.autoscan.status == SETTING_AUTOSCAN_STATUS_LAST) {
             app_state_push(APP_STATE_VIDEO);
             app_switch_to_hdzero(true);
-        } else { // auto scan disabled, go to go directly to last saved channel
+        } else {
             app_state_push(APP_STATE_MAINMENU);
         }
     } else {
@@ -108,15 +119,10 @@ void start_running(void) {
             app_switch_to_analog(1);
             g_source_info.source = SOURCE_AV_IN;
         } else { // HDMI in
+            IT66021_ensure_init();
             sleep(2);
-            // g_source_info.hdmi_in_status = IT66021_Sig_det();
-            // if (g_source_info.hdmi_in_status) {
             app_switch_to_hdmi_in();
             g_source_info.source = SOURCE_HDMI_IN;
-            //} else {
-            //    g_source_info.source = SOURCE_HDZERO;
-            //    app_state_push(APP_STATE_MAINMENU);
-            //}
         }
     }
 
@@ -124,12 +130,9 @@ void start_running(void) {
         enable_esp32();
 }
 
-static void device_init(void) {
+static void device_init_minimal(int tp2825_ch, int tp2825_pal) {
     self_test();
-    enable_bmi270();
-    IT66021_init();
-    IT66121_init();
-    TP2825_init(1, 0);
+    TP2825_init(tp2825_ch, tp2825_pal);
     DM5680_req_ver();
     fans_top_setspeed(g_setting.fans.top_speed);
 }
@@ -146,6 +149,9 @@ void lvgl_init() {
 }
 
 int main(int argc, char *argv[]) {
+    struct timespec boot_t0;
+    clock_gettime(CLOCK_MONOTONIC, &boot_t0);
+
     pthread_mutex_init(&lvgl_mutex, NULL);
 
 #ifdef EMULATOR_BUILD
@@ -155,63 +161,112 @@ int main(int argc, char *argv[]) {
     }
 #endif
 
-    // 1. Recall configuration
+    // 1. Recall configuration & initialize low-level buses first.
     settings_init();
     settings_load();
-    language_init();
     pclk_phase_init();
 
-    // 2. Initialize communications.
-    rtc_init();
     iic_init();
     gpio_init();
     uart_init();
     gpadc_init();
+    hw_stat_init();
 
-    // 3. Initialize core devices.
+    int boot_source = resolve_boot_source();
+    bool fast_analog_boot = (boot_source == SETTING_AUTOSCAN_SOURCE_AV_MODULE ||
+                             boot_source == SETTING_AUTOSCAN_SOURCE_AV_IN);
+
+    if (fast_analog_boot) {
+        bool is_avin = (boot_source == SETTING_AUTOSCAN_SOURCE_AV_IN);
+
+        // Start RTC6715 power stabilization immediately so it overlaps TP2825_init + LCD_display(0).
+        // UNCERTAIN / UNTESTED: RTC6715_Open(1) + RTC6715_WaitReady() preserves the full 100ms
+        // stabilization delay before SPI channel tuning, but assumes RTC6715 power-up does not
+        // interfere with concurrent TP2825 I2C init or LCD_display(0) power-down.
+        if (!is_avin) {
+            RTC6715_Open(1);
+        }
+
+        self_test();
+        TP2825_init(is_avin ? 1 : 0, g_setting.source.analog_format);
+
+        // Keep OSD overlay hidden until LVGL finishes rendering the first 720p OSD frame.
+        // UNCERTAIN / UNTESTED: Assumes FPGA reg 0x84=0x01 hides stale /dev/fb0 contents cleanly
+        // during cold boot until Display_Osd(g_setting.record.osd) runs below.
+        Display_Osd(false);
+        Set_Brightness(g_setting.image.brightness);
+        Set_Saturation(g_setting.image.saturation);
+        if (!is_avin) {
+            // Match app_switch_to_analog(0) LCD residual-image mitigation.
+            LCD_Brightness(7);
+            Set_Contrast(14);
+        } else {
+            LCD_Brightness(g_setting.image.oled);
+            Set_Contrast(g_setting.image.contrast);
+        }
+
+        g_hw_stat.av_pal = g_setting.source.analog_format;
+        g_source_info.source = is_avin ? SOURCE_AV_IN : SOURCE_AV_MODULE;
+        app_state_push(APP_STATE_VIDEO);
+
+        // Bring up live analog video directly (single LCD power cycle, before UI/OSD/IMU/HDMI init).
+        Source_AV(is_avin ? 1 : 0);
+        LOGI("[boot] analog video live at %ums", boot_elapsed_ms(&boot_t0));
+
+        // Non-video hardware requests deferred until analog video is already on screen.
+        DM5680_req_ver();
+        fans_top_setspeed(g_setting.fans.top_speed);
+    }
+
+    // 2. Initialize remaining core services & UI (while analog video is already live).
+    rtc_init();
     mcp3021_init();
     input_device_init();
-    hw_stat_init();
-    device_init();
     esp32_init();
     elrs_init();
-    ht_init();
     beep_init();
+    language_init();
 
-    // 4. Initilize UI
     lvgl_init();
     main_menu_init();
     statusbar_init();
-    lv_timer_handler();
-
-    // 5. Prepare Display
-    Display_UI_init();
     osd_init();
     ims_init();
     ui_osd_element_pos_init();
 
-    // 6. Enable functionality
-    if (g_setting.ht.enable) {
-        ht_enable();
+    if (fast_analog_boot) {
+        main_menu_show(false);
+        dvr_update_vi_conf(VR_720P50);
+        osd_fhd(0);
+        lvgl_switch_to_720p();
+        osd_show(true);
+        osd_clear();
+        lv_timer_handler();
+        Display_Osd(g_setting.record.osd);
+        app_state_push(APP_STATE_VIDEO);
+
+        if (g_setting.elrs.enable)
+            enable_esp32();
     } else {
-        ht_disable();
+        device_init_minimal(1, 0);
+        lv_timer_handler();
+        Display_UI_init();
+        start_running();
     }
 
-    // 7. Start threads
-    start_running();
+    // 3. Start runtime threads and defer non-critical hardware init (BMI270 IMU + HDMI RX/TX).
     create_threads();
 
-    // 8. Synthetic counter for gif refresh
+    pthread_t deferred_tid;
+    if (pthread_create(&deferred_tid, NULL, thread_deferred_hw_init, NULL) == 0) {
+        pthread_detach(deferred_tid);
+    }
+
     gif_cnt = 0;
 
-    // 8.1 set initial analog module power state
-    // Analog_Module_Power(0);
-
-    // Head alarm
-    head_alarm_init();
-
-    // 10. Execute main loop
+    // 4. Execute main loop
     g_init_done = 1;
+    LOGI("[boot] init complete at %ums", boot_elapsed_ms(&boot_t0));
     for (;;) {
         pthread_mutex_lock(&lvgl_mutex);
         main_menu_update();
