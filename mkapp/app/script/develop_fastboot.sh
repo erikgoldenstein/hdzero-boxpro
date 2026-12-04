@@ -1,24 +1,30 @@
 #!/bin/sh
 #
-# develop_fastboot.sh - Template /mnt/extsd/develop.sh for UART-free testing,
-# inspection, optimization, and emergency rollback on HDZero BoxPro.
+# develop_fastboot.sh - Safe-by-default /mnt/extsd/develop.sh template for
+# UART-free inspection, testing, and emergency rollback on HDZero BoxPro.
 #
-# HOW TO USE (NO UART REQUIRED):
+# SAFE BY DEFAULT (NO WRITES TO FLASH, NO DOUBLE-LAUNCH):
 #   1. Copy this file to the root of your SD card and rename it to:
 #        /mnt/extsd/develop.sh
-#   2. (Optional) Copy your newly built HDZGOGGLE binary to:
-#        /mnt/extsd/HDZGOGGLE
-#   3. Copy mkapp/app/script/optimize_linux_boot.sh to:
+#   2. Copy mkapp/app/script/optimize_linux_boot.sh to:
 #        /mnt/extsd/optimize_linux_boot.sh
-#   4. Boot the goggles:
-#      - On first boot, it automatically creates /mnt/extsd/boot_inspect.log
-#        (read-only, 100% safe) so you can inspect your Linux init scripts,
-#        dmesg, /proc/cmdline, and U-Boot env without UART.
-#      - To apply Linux /etc/init.d boot optimizations on the next boot,
-#        create an empty file named /mnt/extsd/RUN_BOOT_OPTIMIZE on the SD card.
-#        (The flag file is deleted BEFORE running so it can never boot-loop.)
-#      - To roll back /etc/init.d changes at any time, create an empty file
-#        named /mnt/extsd/RUN_BOOT_RESTORE on the SD card and power on.
+#   3. Boot the goggles:
+#      - By default, this script ONLY creates a read-only boot dump at
+#        /mnt/extsd/boot_inspect.log and does NOT modify /etc or U-Boot, and
+#        does NOT launch a second HDZGOGGLE instance.
+#
+# OPTIONAL OPT-IN SD FLAG FILES (all OFF by default):
+#   /mnt/extsd/LAUNCH_SD_HDZGOGGLE
+#       After verifying in boot_inspect.log that stock init skips launching
+#       /mnt/app/app/HDZGOGGLE when develop.sh exists, create this empty file
+#       (alongside /mnt/extsd/HDZGOGGLE) to boot the SD card binary.
+#   /mnt/extsd/RUN_BOOT_OPTIMIZE
+#       One-shot (deleted before running): applies conservative /etc/init.d
+#       optimizations (--apply-init --confirm-init-risk, WITHOUT shortening or
+#       removing any sleep waits). Never touches U-Boot.
+#   /mnt/extsd/RUN_BOOT_RESTORE
+#       One-shot emergency rollback (always active): restores /etc/init.d from
+#       backup.
 #
 # UNCERTAIN / UNTESTED:
 #   Assumes the BoxPro OS init script invokes /mnt/extsd/develop.sh when
@@ -29,32 +35,37 @@ if [ ! -f "${OPT_SCRIPT}" ] && [ -f "/mnt/app/script/optimize_linux_boot.sh" ]; 
     OPT_SCRIPT="/mnt/app/script/optimize_linux_boot.sh"
 fi
 
-# Emergency rollback trigger (one-shot, removes flag before running)
+# Emergency rollback trigger (always active; one-shot, removes flag before running)
 if [ -f /mnt/extsd/RUN_BOOT_RESTORE ] && [ -f "${OPT_SCRIPT}" ]; then
     rm -f /mnt/extsd/RUN_BOOT_RESTORE
     sync
     sh "${OPT_SCRIPT}" --restore
 fi
 
-# Opt-in Linux /etc/init.d optimization trigger (one-shot)
+# Opt-in conservative /etc/init.d optimization trigger (one-shot; never touches
+# U-Boot and never passes --shorten-sleeps or --no-sd-wait).
 if [ -f /mnt/extsd/RUN_BOOT_OPTIMIZE ] && [ -f "${OPT_SCRIPT}" ]; then
     rm -f /mnt/extsd/RUN_BOOT_OPTIMIZE
     sync
-    sh "${OPT_SCRIPT}" --apply-init
+    sh "${OPT_SCRIPT}" --apply-init --confirm-init-risk
 fi
 
-# Launch custom SD card HDZGOGGLE binary if present, else internal binary.
-# Start HDZGOGGLE FIRST so inspection doesn't delay analog video bring-up!
-if [ -x /mnt/extsd/HDZGOGGLE ]; then
-    /mnt/extsd/HDZGOGGLE &
-elif [ -f /mnt/extsd/HDZGOGGLE ]; then
-    chmod +x /mnt/extsd/HDZGOGGLE
-    /mnt/extsd/HDZGOGGLE &
-else
-    /mnt/app/app/HDZGOGGLE &
+# Opt-in custom SD-card HDZGOGGLE launch (guards against double-launching if
+# stock init already launched HDZGOGGLE).
+if [ -f /mnt/extsd/LAUNCH_SD_HDZGOGGLE ]; then
+    if ! pidof HDZGOGGLE >/dev/null 2>&1; then
+        if [ -x /mnt/extsd/HDZGOGGLE ]; then
+            /mnt/extsd/HDZGOGGLE &
+        elif [ -f /mnt/extsd/HDZGOGGLE ]; then
+            chmod +x /mnt/extsd/HDZGOGGLE
+            /mnt/extsd/HDZGOGGLE &
+        else
+            /mnt/app/app/HDZGOGGLE &
+        fi
+    fi
 fi
 
-# One-shot background boot inspection (runs 3s after HDZGOGGLE launches)
+# Safe read-only one-shot background boot inspection (runs 3s after boot)
 if [ ! -f /mnt/extsd/boot_inspect.log ] && [ -f "${OPT_SCRIPT}" ]; then
     (sleep 3; sh "${OPT_SCRIPT}" --inspect) &
 fi

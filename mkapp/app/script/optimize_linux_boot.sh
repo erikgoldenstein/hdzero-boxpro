@@ -17,21 +17,36 @@
 #       /etc/init.d/*, lsmod, and fw_printenv to /mnt/extsd/boot_inspect.log.
 #       100% safe to run first!
 #
-#   optimize_linux_boot.sh --apply-init [--no-sd-wait]
+#   optimize_linux_boot.sh --apply-init --confirm-init-risk [--dry-run]
+#                          [--shorten-sleeps] [--no-sd-wait] [--skip-inspect-check]
 #       Backs up /etc/init.d, disables non-essential boot daemons (syslog/klog),
-#       launches HDZGOGGLE before record/sdstat/services, and defers background
-#       daemons so they don't compete for CPU/JFFS2 I/O during analog bring-up.
-#       Preserves /mnt/extsd/develop.sh recovery hook unless --no-sd-wait is set.
+#       and defers record/sdstat/services so they don't compete for CPU/JFFS2
+#       I/O during analog bring-up.
+#       Requires --confirm-init-risk and a prior --inspect dump (unless
+#       --skip-inspect-check is passed).
+#       OPTIONAL RISKY FLAGS (OFF by default):
+#         --dry-run            Preview changes without modifying /etc/init.d.
+#         --shorten-sleeps     Shorten standalone `sleep 2..9` lines to 200ms
+#                              (RISK: may cut short an SD-card mount wait before
+#                              /mnt/extsd/develop.sh is checked).
+#         --no-sd-wait         Remove standalone `sleep 1` lines (RISK: may skip
+#                              /mnt/extsd/develop.sh recovery on slow SD cards).
 #
-#   optimize_linux_boot.sh --apply-uboot --confirm-no-uart-risk
-#       If fw_printenv/fw_setenv are installed and CRC-valid, backs up U-Boot
-#       env and applies:
-#         - bootdelay=0
+#   optimize_linux_boot.sh --apply-uboot --confirm-no-uart-risk --allow-uboot-flash
+#                          [--zero-bootdelay] [--skip-inspect-check]
+#       HIGH SOFT-BRICK RISK WITHOUT UART! Refuses to run unless BOTH
+#       --confirm-no-uart-risk and --allow-uboot-flash are explicitly passed and
+#       fw_printenv reports a CRC-valid environment. Backs up U-Boot env and
+#       applies:
 #         - quiet loglevel=0 (silences 115200-baud UART printk overhead)
 #         - lpj=<value> extracted from running kernel dmesg
+#       OPTIONAL RISKY FLAG (OFF by default):
+#         --zero-bootdelay     Also set bootdelay=0 (RISK: makes interrupting
+#                              U-Boot harder even if UART is soldered later).
 #
 #   optimize_linux_boot.sh --restore
 #       Restores /etc/init.d from backup (/etc/init.d.bootopt.bak or SD card).
+#       Always available without extra confirmation flags.
 #
 # GLOBAL UNCERTAINTY / UNTESTED WARNING:
 #   Because this repository does NOT contain the Allwinner V536 Tina Linux
@@ -48,8 +63,14 @@ BACKUP_SD="${SD_DIR}/boot_backup"
 INSPECT_LOG="${SD_DIR}/boot_inspect.log"
 OPT_LOG="${SD_DIR}/boot_optimize.log"
 
+DRY_RUN=0
+CONFIRM_INIT=0
+SHORTEN_SLEEPS=0
 NO_SD_WAIT=0
+SKIP_INSPECT_CHECK=0
 CONFIRM_UBOOT=0
+ALLOW_UBOOT_FLASH=0
+ZERO_BOOTDELAY=0
 ACTION=""
 
 log_msg() {
@@ -66,10 +87,16 @@ parse_args() {
             --apply-init) ACTION="apply-init" ;;
             --apply-uboot) ACTION="apply-uboot" ;;
             --restore) ACTION="restore" ;;
+            --dry-run) DRY_RUN=1 ;;
+            --confirm-init-risk) CONFIRM_INIT=1 ;;
+            --shorten-sleeps) SHORTEN_SLEEPS=1 ;;
             --no-sd-wait) NO_SD_WAIT=1 ;;
+            --skip-inspect-check) SKIP_INSPECT_CHECK=1 ;;
             --confirm-no-uart-risk) CONFIRM_UBOOT=1 ;;
+            --allow-uboot-flash) ALLOW_UBOOT_FLASH=1 ;;
+            --zero-bootdelay) ZERO_BOOTDELAY=1 ;;
             -h|--help)
-                sed -n '2,38p' "$0"
+                sed -n '2,52p' "$0"
                 exit 0
                 ;;
             *)
@@ -79,7 +106,18 @@ parse_args() {
         esac
     done
     if [ -z "$ACTION" ]; then
-        echo "Usage: $0 --inspect | --apply-init [--no-sd-wait] | --apply-uboot --confirm-no-uart-risk | --restore"
+        echo "Usage: $0 --inspect | --apply-init --confirm-init-risk [--dry-run] [--shorten-sleeps] [--no-sd-wait] | --apply-uboot --confirm-no-uart-risk --allow-uboot-flash [--zero-bootdelay] | --restore"
+        exit 1
+    fi
+}
+
+require_prior_inspect() {
+    if [ "$SKIP_INSPECT_CHECK" -eq 1 ]; then
+        return 0
+    fi
+    if [ ! -f "${INSPECT_LOG}" ] && [ ! -f "/tmp/boot_inspect.log" ]; then
+        log_msg "REFUSING: No prior --inspect dump found (${INSPECT_LOG})."
+        log_msg "Run '$0 --inspect' first and review the log, or pass --skip-inspect-check to override."
         exit 1
     fi
 }
@@ -175,9 +213,19 @@ backup_initd() {
 }
 
 do_apply_init() {
-    log_msg "Starting --apply-init"
-    check_initd_writable || exit 1
-    backup_initd
+    log_msg "Starting --apply-init (dry_run=${DRY_RUN}, shorten_sleeps=${SHORTEN_SLEEPS}, no_sd_wait=${NO_SD_WAIT})"
+
+    if [ "$DRY_RUN" -ne 1 ]; then
+        if [ "$CONFIRM_INIT" -ne 1 ]; then
+            log_msg "REFUSING to modify /etc/init.d without --confirm-init-risk."
+            log_msg "Without UART, a broken init script can prevent boot or SD rollback."
+            log_msg "Run '--inspect' first, preview with '--apply-init --dry-run', then pass '--confirm-init-risk'."
+            exit 1
+        fi
+        require_prior_inspect
+        check_initd_writable || exit 1
+        backup_initd
+    fi
 
     # -------------------------------------------------------------------------
     # 1. Disable non-essential boot logging / debug daemons in /etc/init.d/
@@ -191,8 +239,12 @@ do_apply_init() {
     # -------------------------------------------------------------------------
     for svc in /etc/init.d/S*syslog* /etc/init.d/S*klog* /etc/init.d/S01logging /etc/init.d/S02logging; do
         if [ -f "$svc" ] && [ -x "$svc" ]; then
-            chmod -x "$svc"
-            log_msg "Disabled boot logging script: $svc"
+            if [ "$DRY_RUN" -eq 1 ]; then
+                log_msg "[dry-run] Would disable boot logging script: $svc"
+            else
+                chmod -x "$svc"
+                log_msg "Disabled boot logging script: $svc"
+            fi
         fi
     done
 
@@ -227,10 +279,14 @@ do_apply_init() {
     # writable partition/overlay). That is NOT safe to automate without UART/FEL.
     # -------------------------------------------------------------------------
 
-    sync
-    log_msg "--apply-init complete. Reboot goggles to measure new boot time."
-    log_msg "If anything goes wrong without UART, create an empty file named"
-    log_msg "/mnt/extsd/RUN_BOOT_RESTORE on the SD card (with develop.sh) to roll back."
+    if [ "$DRY_RUN" -eq 1 ]; then
+        log_msg "--apply-init --dry-run complete (no files modified)."
+    else
+        sync
+        log_msg "--apply-init complete. Reboot goggles to measure new boot time."
+        log_msg "If anything goes wrong without UART, create an empty file named"
+        log_msg "/mnt/extsd/RUN_BOOT_RESTORE on the SD card (with develop.sh) to roll back."
+    fi
 }
 
 patch_app_init_script() {
@@ -245,8 +301,14 @@ patch_app_init_script() {
     log_msg "Patching init script: $target"
 
     # Work on a temp file and verify non-empty + valid shell syntax (`sh -n`)
-    # before atomically replacing the live init script!
-    local tmp="${target}.bootopt.tmp"
+    # before replacing the live init script! Use /tmp for --dry-run (never
+    # touches /etc) and same-directory temp file for real writes (atomic mv).
+    local tmp
+    if [ "$DRY_RUN" -eq 1 ]; then
+        tmp="/tmp/$(basename "$target").bootopt.tmp"
+    else
+        tmp="${target}.bootopt.tmp"
+    fi
     cp -a "$target" "$tmp"
 
     # UNCERTAIN / UNTESTED:
@@ -266,15 +328,14 @@ patch_app_init_script() {
         "$tmp"
 
     # UNCERTAIN / UNTESTED:
-    # (b) Reduce standalone `sleep N` (N >= 1) lines outside loops to short
-    #     delays. Without seeing the live script, a sleep right after `mount` or
-    #     `insmod` might wait for a device node (/dev/fb0, /dev/i2c-2, /mnt/app).
-    #     To stay safe without UART, we ONLY shorten standalone top-level
-    #     `sleep 2` / `sleep 3` / `sleep 5` lines to `usleep 200000` (200ms) or
-    #     `sleep 1` if `usleep` is unavailable, and NEVER remove sleeps inside
-    #     while/for loops unless --no-sd-wait is explicitly requested.
-    if command -v usleep >/dev/null 2>&1; then
-        sed -i 's/^\([[:space:]]*\)sleep[[:space:]][[:space:]]*[2-9][0-9]*\([[:space:]]*\)$/\1usleep 200000 # [boot-opt] shortened sleep\2/' "$tmp"
+    # (b) Optional: shorten standalone `sleep 2..9` lines to `usleep 200000`.
+    #     OFF BY DEFAULT (--shorten-sleeps required): without reviewing the live
+    #     init script, shortening a sleep right after `mount`/`insmod` or before
+    #     checking `/mnt/extsd/develop.sh` can break device init or SD rollback!
+    if [ "$SHORTEN_SLEEPS" -eq 1 ]; then
+        if command -v usleep >/dev/null 2>&1; then
+            sed -i 's/^\([[:space:]]*\)sleep[[:space:]][[:space:]]*[2-9][0-9]*\([[:space:]]*\)$/\1usleep 200000 # [boot-opt] shortened sleep\2/' "$tmp"
+        fi
     fi
 
     if [ "$NO_SD_WAIT" -eq 1 ]; then
@@ -295,21 +356,34 @@ patch_app_init_script() {
         return 1
     fi
 
+    if [ "$DRY_RUN" -eq 1 ]; then
+        log_msg "[dry-run] Syntax OK for $target. Diff vs current:"
+        if command -v diff >/dev/null 2>&1; then
+            diff -u "$target" "$tmp" || true
+        else
+            cat "$tmp"
+        fi
+        rm -f "$tmp"
+        return 0
+    fi
+
     mv -f "$tmp" "$target"
     chmod +x "$target"
     log_msg "Successfully patched $target (syntax verified)."
 }
 
 do_apply_uboot() {
-    log_msg "Starting --apply-uboot"
+    log_msg "Starting --apply-uboot (zero_bootdelay=${ZERO_BOOTDELAY})"
 
-    if [ "$CONFIRM_UBOOT" -ne 1 ]; then
-        log_msg "REFUSING to modify U-Boot environment without --confirm-no-uart-risk."
-        log_msg "Without UART, a corrupted U-Boot env or wrong bootargs requires"
-        log_msg "disassembly + Allwinner FEL/PhoenixSuit recovery."
-        log_msg "Run --inspect first and confirm fw_printenv outputs a valid environment."
+    if [ "$CONFIRM_UBOOT" -ne 1 ] || [ "$ALLOW_UBOOT_FLASH" -ne 1 ]; then
+        log_msg "REFUSING to modify U-Boot environment without BOTH --confirm-no-uart-risk AND --allow-uboot-flash."
+        log_msg "Without UART, a wrong /etc/fw_env.config erase size or bad bootargs can"
+        log_msg "soft-brick the goggles (requiring disassembly + Allwinner FEL recovery)."
+        log_msg "Run --inspect first and verify /etc/fw_env.config and fw_printenv output."
         exit 1
     fi
+
+    require_prior_inspect
 
     if ! command -v fw_printenv >/dev/null 2>&1 || ! command -v fw_setenv >/dev/null 2>&1; then
         log_msg "ERROR: fw_printenv / fw_setenv are not installed on this OS image."
@@ -336,11 +410,15 @@ do_apply_uboot() {
         fi
     fi
 
-    # 1. Zero U-Boot bootdelay (removes 1-3s countdown pause).
-    # UNCERTAIN / UNTESTED: Setting bootdelay=0 makes interrupting U-Boot harder
-    # if UART is ever soldered in the future (though Allwinner Boot0/FEL still works).
-    fw_setenv bootdelay 0
-    log_msg "Set U-Boot bootdelay=0"
+    # 1. Optional: zero U-Boot bootdelay (removes 1-3s countdown pause).
+    # OFF BY DEFAULT (--zero-bootdelay required): setting bootdelay=0 makes
+    # interrupting U-Boot harder even if UART is soldered later.
+    if [ "$ZERO_BOOTDELAY" -eq 1 ]; then
+        fw_setenv bootdelay 0
+        log_msg "Set U-Boot bootdelay=0 (--zero-bootdelay)"
+    else
+        log_msg "Skipping bootdelay=0 (pass --zero-bootdelay to enable)."
+    fi
 
     # 2. Silence kernel UART printk (115200 baud serial output adds ~0.5-1.5s).
     # UNCERTAIN / UNTESTED: Tina Linux on Allwinner V536 typically constructs
