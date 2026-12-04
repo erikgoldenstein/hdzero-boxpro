@@ -1,8 +1,8 @@
-#!/bin/bash
+#!/usr/bin/env bash
 set -e
 
 function make_img_md5() {
-    ${BIN_DIR}/md5sum $1 | awk '{print $1}' > $1.md5
+    ${MD5SUM:-${BIN_DIR}/md5sum} $1 | awk '{print $1}' > $1.md5
 }
 
 function get_app_version() {
@@ -34,7 +34,15 @@ echo "${APP_VERSION}" > ${APP_DIR}/version
 rm -rf $IMG_DIR
 mkdir -p $IMG_DIR
 
-${BIN_DIR}/mkfs.jffs2 \
+# NOTE on JFFS2 mount time:
+# Do NOT pass --pad to mkfs.jffs2; padding empty eraseblocks increases JFFS2
+# mount scan time on SPI NOR flash.
+# Switching /mnt/app from JFFS2 to read-only SquashFS (plus a tiny overlay or
+# separate JFFS2 partition for /mnt/app/setting.ini) would cut /mnt/app mount
+# time from ~0.8-2.5s down to <20ms, but CANNOT be done in mkapp_ota.sh alone
+# because the OS rootfs (/etc/init.d/* and hdz_upgrade_app.sh) expects a
+# writable JFFS2 app.fex partition and writes /mnt/app/setting.ini directly.
+${MKFS_JFFS2:-${BIN_DIR}/mkfs.jffs2} \
     --little-endian \
     --eraseblock=0x10000 \
     --root=${APP_DIR} \

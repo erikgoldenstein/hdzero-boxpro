@@ -2,6 +2,7 @@ cmake_minimum_required(VERSION 3.10)
 
 project(HDZGOGGLE VERSION 1.1)
 
+set(CMAKE_C_STANDARD 11)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 set(COMMON_COMPILER_FLAGS "-Wno-unused-function -Wno-unused-variable -Wno-deprecated-declarations -ffunction-sections -fdata-sections -Wl,-gc-sections -D_LARGEFILE_SOURCE -D_LARGEFILE64_SOURCE -D_FILE_OFFSET_BITS=64")
@@ -20,6 +21,9 @@ set(CMAKE_CXX_FLAGS_DEBUG "-g")
 
 set(CMAKE_C_FLAGS_RELEASE "-Werror -O3 -DNDEBUG")
 set(CMAKE_CXX_FLAGS_RELEASE "-Werror -O3 -DNDEBUG")
+# Strip symbol tables from release binaries to shrink app.fex on JFFS2
+# (fewer flash eraseblocks to scan on mount + faster binary load into RAM).
+set(CMAKE_EXE_LINKER_FLAGS_RELEASE "${CMAKE_EXE_LINKER_FLAGS_RELEASE} -s")
 
 set(OS_APP_PATH ${PROJECT_SOURCE_DIR}/mkapp/app/app)
 set(RECORD_APP_PATH ${PROJECT_SOURCE_DIR}/mkapp/app/app/record)
