@@ -49,14 +49,17 @@ static lv_coord_t col_dsc[] = {106, 132, 106, 106, 80, 106, LV_GRID_TEMPLATE_LAS
 static lv_coord_t row_dsc[] = {40, 40, 40, 40, 40, 40, 40, 40, 40, LV_GRID_TEMPLATE_LAST};
 lv_obj_t *label_cell_count;
 
-static void page_power_update_cell_count() {
+static void page_power_update_cell_count_ex(bool persist) {
     char str[10];
+    int prev_cell_count = g_setting.power.cell_count;
 
     // re-trigger cell detection
     battery_init();
 
     LOGI("cell_count:%d", g_battery.type);
-    ini_putl("power", "cell_count", g_battery.type, SETTING_INI);
+    if (persist || g_battery.type != prev_cell_count) {
+        ini_putl("power", "cell_count", g_battery.type, SETTING_INI);
+    }
 
     snprintf(str, sizeof(str), "%dS", g_battery.type);
     lv_label_set_text(label_cell_count, str);
@@ -75,14 +78,24 @@ static void page_power_update_cell_count() {
     }
 }
 
-static void page_power_update_calibration_offset() {
+static void page_power_update_cell_count() {
+    page_power_update_cell_count_ex(true);
+}
+
+static void page_power_update_calibration_offset_ex(bool persist) {
     g_battery.offset = g_setting.power.calibration_offset;
-    ini_putl("power", "calibration_offset_mv", g_battery.offset, SETTING_INI);
+    if (persist) {
+        ini_putl("power", "calibration_offset_mv", g_battery.offset, SETTING_INI);
+    }
 
     lv_slider_set_value(slider_group_calibration_offset.slider, g_battery.offset, LV_ANIM_OFF);
     char buf[7];
     snprintf(buf, sizeof(buf), "%.2fV", g_battery.offset / 1000.0);
     lv_label_set_text(slider_group_calibration_offset.label, buf);
+}
+
+static void page_power_update_calibration_offset() {
+    page_power_update_calibration_offset_ex(true);
 }
 
 static lv_obj_t *page_power_create(lv_obj_t *parent, panel_arr_t *arr) {
@@ -161,8 +174,8 @@ static lv_obj_t *page_power_create(lv_obj_t *parent, panel_arr_t *arr) {
     btn_group_set_sel(&btn_group_warn_type, g_setting.power.warning_type);
     // btn_group_set_sel(&btn_group_power_ana, g_setting.power.power_ana);
 
-    page_power_update_cell_count();
-    page_power_update_calibration_offset();
+    page_power_update_cell_count_ex(false);
+    page_power_update_calibration_offset_ex(false);
 
     return page;
 }

@@ -189,8 +189,10 @@ void rtc_init() {
          (g_rtc_has_battery ? "has" : "has NOT"));
 
     if (!g_rtc_has_battery) {
-        g_setting.record.naming = SETTING_NAMING_CONTIGUOUS;
-        ini_putl("record", "naming", g_setting.record.naming, SETTING_INI);
+        if (g_setting.record.naming != SETTING_NAMING_CONTIGUOUS) {
+            g_setting.record.naming = SETTING_NAMING_CONTIGUOUS;
+            ini_putl("record", "naming", g_setting.record.naming, SETTING_INI);
+        }
     }
 
     if (rd.year == 1970) {

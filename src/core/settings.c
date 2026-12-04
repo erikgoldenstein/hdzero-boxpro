@@ -1,7 +1,9 @@
 #include "settings.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <unistd.h>
 
 #include <log/log.h>
@@ -26,9 +28,9 @@ const setting_t g_setting_defaults = {
         .auto_mode = true,
     },
     .autoscan = {
-        .status = SETTING_AUTOSCAN_STATUS_ON,
-        .last_source = SETTING_AUTOSCAN_SOURCE_LAST,
-        .source = SETTING_AUTOSCAN_SOURCE_HDZERO,
+        .status = SETTING_AUTOSCAN_STATUS_OFF,
+        .last_source = SETTING_AUTOSCAN_SOURCE_AV_MODULE,
+        .source = SETTING_AUTOSCAN_SOURCE_AV_MODULE,
     },
     .power = {
         .voltage = 3500,
@@ -265,23 +267,258 @@ int settings_put_osd_element(const setting_osd_goggle_element_t *element, char *
     return ret;
 }
 
-static void settings_load_osd_element(setting_osd_goggle_element_t *element, char *config_name, const setting_osd_goggle_element_t *defaults) {
-    char buf[128];
+static bool parse_long_value(const char *value, long *out) {
+    if (!value || value[0] == '\0') {
+        return false;
+    }
+    char *end = NULL;
+    long v = strtol(value, &end, 0);
+    if (end == value) {
+        return false;
+    }
+    *out = v;
+    return true;
+}
 
-    snprintf(buf, sizeof(buf), "element_%s_show", config_name);
-    element->show = settings_get_bool("osd", buf, defaults->show);
+static bool parse_bool_value(const char *value) {
+    return value != NULL && strcmp(value, "true") == 0;
+}
 
-    snprintf(buf, sizeof(buf), "element_%s_pos_4_3_x", config_name);
-    element->position.mode_4_3.x = ini_getl("osd", buf, defaults->position.mode_4_3.x, SETTING_INI);
+typedef struct {
+    bool has_osd_is_visible;
+    bool osd_is_visible;
+    bool has_lang;
+    long lang;
+} settings_browse_ctx_t;
 
-    snprintf(buf, sizeof(buf), "element_%s_pos_4_3_y", config_name);
-    element->position.mode_4_3.y = ini_getl("osd", buf, defaults->position.mode_4_3.y, SETTING_INI);
+typedef struct {
+    osd_goggle_element_e id;
+    const char *name;
+} osd_element_key_map_t;
 
-    snprintf(buf, sizeof(buf), "element_%s_pos_16_9_x", config_name);
-    element->position.mode_16_9.x = ini_getl("osd", buf, defaults->position.mode_16_9.x, SETTING_INI);
+static const osd_element_key_map_t osd_element_key_map[] = {
+    {OSD_GOGGLE_TOPFAN_SPEED, "topfan_speed"},
+    {OSD_GOGGLE_LATENCY_LOCK, "latency_lock"},
+    {OSD_GOGGLE_VTX_TEMP, "vtx_temp"},
+    {OSD_GOGGLE_VRX_TEMP, "vrx_temp"},
+    {OSD_GOGGLE_BATTERY_LOW, "battery_low"},
+    {OSD_GOGGLE_BATTERY_VOLTAGE, "battery_voltage"},
+    {OSD_GOGGLE_CLOCK_DATE, "clock_date"},
+    {OSD_GOGGLE_CLOCK_TIME, "clock_time"},
+    {OSD_GOGGLE_CHANNEL, "channel"},
+    {OSD_GOGGLE_SD_REC, "sd_rec"},
+    {OSD_GOGGLE_VLQ, "vlq"},
+    {OSD_GOGGLE_ANT0, "ant0"},
+    {OSD_GOGGLE_ANT1, "ant1"},
+    {OSD_GOGGLE_ANT2, "ant2"},
+    {OSD_GOGGLE_ANT3, "ant3"},
+    {OSD_GOGGLE_TEMP_TOP, "goggle_temp_top"},
+};
 
-    snprintf(buf, sizeof(buf), "element_%s_pos_16_9_y", config_name);
-    element->position.mode_16_9.y = ini_getl("osd", buf, defaults->position.mode_16_9.y, SETTING_INI);
+static void settings_parse_osd_element_key(const char *key, const char *value) {
+    // Expected format: element_<config_name>_(show|pos_4_3_x|pos_4_3_y|pos_16_9_x|pos_16_9_y)
+    if (strncasecmp(key, "element_", 8) != 0) {
+        return;
+    }
+    const char *rest = key + 8;
+    for (size_t i = 0; i < sizeof(osd_element_key_map) / sizeof(osd_element_key_map[0]); i++) {
+        size_t nlen = strlen(osd_element_key_map[i].name);
+        if (strncasecmp(rest, osd_element_key_map[i].name, nlen) == 0 && rest[nlen] == '_') {
+            const char *suffix = rest + nlen + 1;
+            setting_osd_goggle_element_t *el = &g_setting.osd.element[osd_element_key_map[i].id];
+            long v;
+            if (strcasecmp(suffix, "show") == 0) {
+                el->show = parse_bool_value(value);
+            } else if (strcasecmp(suffix, "pos_4_3_x") == 0 && parse_long_value(value, &v)) {
+                el->position.mode_4_3.x = (int)v;
+            } else if (strcasecmp(suffix, "pos_4_3_y") == 0 && parse_long_value(value, &v)) {
+                el->position.mode_4_3.y = (int)v;
+            } else if (strcasecmp(suffix, "pos_16_9_x") == 0 && parse_long_value(value, &v)) {
+                el->position.mode_16_9.x = (int)v;
+            } else if (strcasecmp(suffix, "pos_16_9_y") == 0 && parse_long_value(value, &v)) {
+                el->position.mode_16_9.y = (int)v;
+            }
+            return;
+        }
+    }
+}
+
+static int settings_browse_cb(const char *section, const char *key, const char *value, void *user_data) {
+    settings_browse_ctx_t *ctx = (settings_browse_ctx_t *)user_data;
+    long v = 0;
+
+    if (strcasecmp(section, "scan") == 0) {
+        if (strcasecmp(key, "channel") == 0 && parse_long_value(value, &v))
+            g_setting.scan.channel = (int)v;
+    } else if (strcasecmp(section, "fans") == 0) {
+        if (strcasecmp(key, "auto") == 0)
+            g_setting.fans.auto_mode = parse_bool_value(value);
+        else if (strcasecmp(key, "top_speed") == 0 && parse_long_value(value, &v))
+            g_setting.fans.top_speed = (uint8_t)v;
+    } else if (strcasecmp(section, "source") == 0) {
+        if (strcasecmp(key, "analog_format") == 0 && parse_long_value(value, &v))
+            g_setting.source.analog_format = (setting_sources_analog_format_t)v;
+        else if (strcasecmp(key, "analog_ratio") == 0 && parse_long_value(value, &v))
+            g_setting.source.analog_ratio = (setting_sources_analog_ratio_t)v;
+        else if (strcasecmp(key, "hdzero_band") == 0 && parse_long_value(value, &v))
+            g_setting.source.hdzero_band = (setting_sources_hdzero_band_t)v;
+        else if (strcasecmp(key, "hdzero_bw") == 0 && parse_long_value(value, &v))
+            g_setting.source.hdzero_bw = (setting_sources_hdzero_bw_t)v;
+        else if (strcasecmp(key, "analog_channel") == 0 && parse_long_value(value, &v))
+            g_setting.source.analog_channel = (uint8_t)v;
+    } else if (strcasecmp(section, "autoscan") == 0) {
+        if (strcasecmp(key, "status") == 0 && parse_long_value(value, &v))
+            g_setting.autoscan.status = (setting_autoscan_status_t)v;
+        else if (strcasecmp(key, "source") == 0 && parse_long_value(value, &v))
+            g_setting.autoscan.source = (setting_autoscan_source_t)v;
+        else if (strcasecmp(key, "last_source") == 0 && parse_long_value(value, &v))
+            g_setting.autoscan.last_source = (setting_autoscan_source_t)v;
+    } else if (strcasecmp(section, "osd") == 0) {
+        if (strcasecmp(key, "orbit") == 0 && parse_long_value(value, &v))
+            g_setting.osd.orbit = (int)v;
+        else if (strcasecmp(key, "embedded_mode") == 0 && parse_long_value(value, &v))
+            g_setting.osd.embedded_mode = (setting_osd_embedded_mode_t)v;
+        else if (strcasecmp(key, "startup_visibility") == 0 && parse_long_value(value, &v))
+            g_setting.osd.startup_visibility = (setting_osd_show_at_startup_t)v;
+        else if (strcasecmp(key, "is_visible") == 0) {
+            ctx->has_osd_is_visible = true;
+            ctx->osd_is_visible = parse_bool_value(value);
+        } else {
+            settings_parse_osd_element_key(key, value);
+        }
+    } else if (strcasecmp(section, "power") == 0) {
+        if (strcasecmp(key, "voltage_mv") == 0 && parse_long_value(value, &v))
+            g_setting.power.voltage = (int)v;
+        else if (strcasecmp(key, "warning_type") == 0 && parse_long_value(value, &v))
+            g_setting.power.warning_type = (setting_power_warning_type_t)v;
+        else if (strcasecmp(key, "cell_count_mode") == 0 && parse_long_value(value, &v))
+            g_setting.power.cell_count_mode = (setting_power_cell_count_mode_t)v;
+        else if (strcasecmp(key, "cell_count") == 0 && parse_long_value(value, &v))
+            g_setting.power.cell_count = (int)v;
+        else if (strcasecmp(key, "osd_display_mode") == 0 && parse_long_value(value, &v))
+            g_setting.power.osd_display_mode = (setting_power_osd_display_mode_t)v;
+        else if (strcasecmp(key, "power_ana_rx") == 0 && parse_long_value(value, &v))
+            g_setting.power.power_ana = (v != 0);
+        else if (strcasecmp(key, "calibration_offset_mv") == 0 && parse_long_value(value, &v))
+            g_setting.power.calibration_offset = (int)v;
+    } else if (strcasecmp(section, "record") == 0) {
+        if (strcasecmp(key, "mode_manual") == 0)
+            g_setting.record.mode_manual = parse_bool_value(value);
+        else if (strcasecmp(key, "format_ts") == 0)
+            g_setting.record.format_ts = parse_bool_value(value);
+        else if (strcasecmp(key, "osd") == 0)
+            g_setting.record.osd = parse_bool_value(value);
+        else if (strcasecmp(key, "audio") == 0)
+            g_setting.record.audio = parse_bool_value(value);
+        else if (strcasecmp(key, "audio_source") == 0 && parse_long_value(value, &v))
+            g_setting.record.audio_source = (setting_record_audio_source_t)v;
+        else if (strcasecmp(key, "naming") == 0 && parse_long_value(value, &v))
+            g_setting.record.naming = (setting_record_naming_t)v;
+    } else if (strcasecmp(section, "image") == 0) {
+        if (strcasecmp(key, "oled") == 0 && parse_long_value(value, &v))
+            g_setting.image.oled = (uint8_t)v;
+        else if (strcasecmp(key, "brightness") == 0 && parse_long_value(value, &v))
+            g_setting.image.brightness = (uint8_t)v;
+        else if (strcasecmp(key, "saturation") == 0 && parse_long_value(value, &v))
+            g_setting.image.saturation = (uint8_t)v;
+        else if (strcasecmp(key, "contrast") == 0 && parse_long_value(value, &v))
+            g_setting.image.contrast = (uint8_t)v;
+        else if (strcasecmp(key, "auto_off") == 0 && parse_long_value(value, &v))
+            g_setting.image.auto_off = (uint8_t)v;
+    } else if (strcasecmp(section, "ht") == 0) {
+        if (strcasecmp(key, "enable") == 0)
+            g_setting.ht.enable = parse_bool_value(value);
+        else if (strcasecmp(key, "max_angle") == 0 && parse_long_value(value, &v))
+            g_setting.ht.max_angle = (int)v;
+        else if (strcasecmp(key, "acc_x") == 0 && parse_long_value(value, &v))
+            g_setting.ht.acc_x = (int32_t)v;
+        else if (strcasecmp(key, "acc_y") == 0 && parse_long_value(value, &v))
+            g_setting.ht.acc_y = (int32_t)v;
+        else if (strcasecmp(key, "acc_z") == 0 && parse_long_value(value, &v))
+            g_setting.ht.acc_z = (int32_t)v;
+        else if (strcasecmp(key, "gyr_x") == 0 && parse_long_value(value, &v))
+            g_setting.ht.gyr_x = (int32_t)v;
+        else if (strcasecmp(key, "gyr_y") == 0 && parse_long_value(value, &v))
+            g_setting.ht.gyr_y = (int32_t)v;
+        else if (strcasecmp(key, "gyr_z") == 0 && parse_long_value(value, &v))
+            g_setting.ht.gyr_z = (int32_t)v;
+        else if (strcasecmp(key, "alarm_state") == 0 && parse_long_value(value, &v))
+            g_setting.ht.alarm_state = (setting_ht_alarm_state_t)v;
+        else if (strcasecmp(key, "alarm_angle") == 0 && parse_long_value(value, &v))
+            g_setting.ht.alarm_angle = (int)v;
+    } else if (strcasecmp(section, "elrs") == 0) {
+        if (strcasecmp(key, "enable") == 0)
+            g_setting.elrs.enable = parse_bool_value(value);
+    } else if (strcasecmp(section, "clock") == 0) {
+        if (strcasecmp(key, "year") == 0 && parse_long_value(value, &v))
+            g_setting.clock.year = (int)v;
+        else if (strcasecmp(key, "month") == 0 && parse_long_value(value, &v))
+            g_setting.clock.month = (int)v;
+        else if (strcasecmp(key, "day") == 0 && parse_long_value(value, &v))
+            g_setting.clock.day = (int)v;
+        else if (strcasecmp(key, "hour") == 0 && parse_long_value(value, &v))
+            g_setting.clock.hour = (int)v;
+        else if (strcasecmp(key, "min") == 0 && parse_long_value(value, &v))
+            g_setting.clock.min = (int)v;
+        else if (strcasecmp(key, "sec") == 0 && parse_long_value(value, &v))
+            g_setting.clock.sec = (int)v;
+        else if (strcasecmp(key, "format") == 0 && parse_long_value(value, &v))
+            g_setting.clock.format = (int)v;
+    } else if (strcasecmp(section, "inputs") == 0) {
+        if (strcasecmp(key, "roller") == 0 && parse_long_value(value, &v))
+            g_setting.inputs.roller = (uint16_t)v;
+        else if (strcasecmp(key, "left_click") == 0 && parse_long_value(value, &v))
+            g_setting.inputs.left_click = (uint16_t)v;
+        else if (strcasecmp(key, "left_press") == 0 && parse_long_value(value, &v))
+            g_setting.inputs.left_press = (uint16_t)v;
+        else if (strcasecmp(key, "right_click") == 0 && parse_long_value(value, &v))
+            g_setting.inputs.right_click = (uint16_t)v;
+        else if (strcasecmp(key, "right_press") == 0 && parse_long_value(value, &v))
+            g_setting.inputs.right_press = (uint16_t)v;
+        else if (strcasecmp(key, "right_double_click") == 0 && parse_long_value(value, &v))
+            g_setting.inputs.right_double_click = (uint16_t)v;
+    } else if (strcasecmp(section, "wifi") == 0) {
+        if (strcasecmp(key, "enable") == 0)
+            g_setting.wifi.enable = parse_bool_value(value);
+        else if (strcasecmp(key, "mode") == 0 && parse_long_value(value, &v))
+            g_setting.wifi.mode = (uint8_t)v;
+        else if (strcasecmp(key, "clientid") == 0)
+            snprintf(g_setting.wifi.clientid, sizeof(g_setting.wifi.clientid), "%s", value);
+        else if (strcasecmp(key, "ap_ssid") == 0)
+            snprintf(g_setting.wifi.ssid[0], sizeof(g_setting.wifi.ssid[0]), "%s", value);
+        else if (strcasecmp(key, "ap_passwd") == 0)
+            snprintf(g_setting.wifi.passwd[0], sizeof(g_setting.wifi.passwd[0]), "%s", value);
+        else if (strcasecmp(key, "sta_ssid") == 0)
+            snprintf(g_setting.wifi.ssid[1], sizeof(g_setting.wifi.ssid[1]), "%s", value);
+        else if (strcasecmp(key, "sta_passwd") == 0)
+            snprintf(g_setting.wifi.passwd[1], sizeof(g_setting.wifi.passwd[1]), "%s", value);
+        else if (strcasecmp(key, "dhcp") == 0)
+            g_setting.wifi.dhcp = parse_bool_value(value);
+        else if (strcasecmp(key, "ip_addr") == 0)
+            snprintf(g_setting.wifi.ip_addr, sizeof(g_setting.wifi.ip_addr), "%s", value);
+        else if (strcasecmp(key, "netmask") == 0)
+            snprintf(g_setting.wifi.netmask, sizeof(g_setting.wifi.netmask), "%s", value);
+        else if (strcasecmp(key, "gateway") == 0)
+            snprintf(g_setting.wifi.gateway, sizeof(g_setting.wifi.gateway), "%s", value);
+        else if (strcasecmp(key, "dns") == 0)
+            snprintf(g_setting.wifi.dns, sizeof(g_setting.wifi.dns), "%s", value);
+        else if (strcasecmp(key, "rf_channel") == 0 && parse_long_value(value, &v))
+            g_setting.wifi.rf_channel = (uint8_t)v;
+        else if (strcasecmp(key, "root_pw") == 0)
+            snprintf(g_setting.wifi.root_pw, sizeof(g_setting.wifi.root_pw), "%s", value);
+        else if (strcasecmp(key, "ssh") == 0)
+            g_setting.wifi.ssh = parse_bool_value(value);
+    } else if (strcasecmp(section, "storage") == 0) {
+        if (strcasecmp(key, "logging") == 0)
+            g_setting.storage.logging = parse_bool_value(value);
+    } else if (strcasecmp(section, "language") == 0) {
+        if (strcasecmp(key, "lang") == 0 && parse_long_value(value, &v)) {
+            ctx->has_lang = true;
+            ctx->lang = v;
+        }
+    }
+
+    return 1;
 }
 
 bool settings_get_bool(char *section, char *key, bool default_val) {
@@ -296,16 +533,11 @@ int settings_put_bool(char *section, char *key, bool value) {
 }
 
 void settings_reset(void) {
-    char buf[256];
-
-    snprintf(buf, sizeof(buf), "rm -f %s", SETTING_INI);
-    system_exec(buf);
-    usleep(50);
-
-    snprintf(buf, sizeof(buf), "touch %s", SETTING_INI);
-    system_exec(buf);
-    usleep(50);
-
+    unlink(SETTING_INI);
+    FILE *fp = fopen(SETTING_INI, "w");
+    if (fp) {
+        fclose(fp);
+    }
     ini_putl("settings", "file_version", SETTING_INI_VERSION, SETTING_INI);
 }
 
@@ -316,7 +548,7 @@ void settings_init(void) {
         snprintf(buf, sizeof(buf), "cp -f /mnt/UDISK/setting.ini %s", SETTING_INI);
         system_exec(buf);
         usleep(10);
-        system_exec("rm /mnt/UDISK/setting.ini");
+        unlink("/mnt/UDISK/setting.ini");
     }
 
     int file_version = ini_getl("settings", "file_version", SETTINGS_INI_VERSION_UNKNOWN, SETTING_INI);
@@ -325,147 +557,40 @@ void settings_init(void) {
 }
 
 void settings_load(void) {
-    // scan
-    g_setting.scan.channel = ini_getl("scan", "channel", g_setting_defaults.scan.channel, SETTING_INI);
+    // Initialize all fields to defaults, then populate from SETTING_INI in a
+    // single sequential read pass (replaces ~160 separate open/scan/close passes
+    // on JFFS2 flash).
+    g_setting = g_setting_defaults;
 
-    // fans
-    g_setting.fans.auto_mode = settings_get_bool("fans", "auto", g_setting_defaults.fans.auto_mode);
-    g_setting.fans.top_speed = ini_getl("fans", "top_speed", g_setting_defaults.fans.top_speed, SETTING_INI);
-
-    // source
-    g_setting.source.analog_format = ini_getl("source", "analog_format", g_setting_defaults.source.analog_format, SETTING_INI);
-    g_setting.source.analog_ratio = ini_getl("source", "analog_ratio", g_setting_defaults.source.analog_ratio, SETTING_INI);
-    g_setting.source.hdzero_band = ini_getl("source", "hdzero_band", g_setting_defaults.source.hdzero_band, SETTING_INI);
-    g_setting.source.hdzero_bw = ini_getl("source", "hdzero_bw", g_setting_defaults.source.hdzero_bw, SETTING_INI);
-    g_setting.source.analog_channel = ini_getl("source", "analog_channel", g_setting_defaults.source.analog_channel, SETTING_INI);
-
-    // autoscan
-    g_setting.autoscan.status = ini_getl("autoscan", "status", g_setting_defaults.autoscan.status, SETTING_INI);
-    g_setting.autoscan.source = ini_getl("autoscan", "source", g_setting_defaults.autoscan.source, SETTING_INI);
-    g_setting.autoscan.last_source = ini_getl("autoscan", "last_source", g_setting_defaults.autoscan.last_source, SETTING_INI);
-
-    // osd
-    g_setting.osd.orbit = ini_getl("osd", "orbit", g_setting_defaults.osd.orbit, SETTING_INI);
-    g_setting.osd.embedded_mode = ini_getl("osd", "embedded_mode", g_setting_defaults.osd.embedded_mode, SETTING_INI);
-    g_setting.osd.startup_visibility = ini_getl("osd", "startup_visibility", g_setting_defaults.osd.startup_visibility, SETTING_INI);
+    settings_browse_ctx_t ctx = {0};
+    ini_browse(settings_browse_cb, &ctx, SETTING_INI);
 
     switch (g_setting.osd.startup_visibility) {
     default:
     case SETTING_OSD_SHOW_AT_STARTUP_SHOW:
         g_setting.osd.is_visible = true;
-        settings_put_bool("osd", "is_visible", g_setting.osd.is_visible);
+        // Avoid rewriting SETTING_INI on JFFS2 every boot when the stored value already matches.
+        if (!ctx.has_osd_is_visible || ctx.osd_is_visible != true) {
+            settings_put_bool("osd", "is_visible", g_setting.osd.is_visible);
+        }
         break;
     case SETTING_OSD_SHOW_AT_STARTUP_HIDE:
         g_setting.osd.is_visible = false;
-        settings_put_bool("osd", "is_visible", g_setting.osd.is_visible);
+        if (!ctx.has_osd_is_visible || ctx.osd_is_visible != false) {
+            settings_put_bool("osd", "is_visible", g_setting.osd.is_visible);
+        }
         break;
     case SETTING_OSD_SHOW_AT_STARTUP_LAST:
-        g_setting.osd.is_visible = settings_get_bool("osd", "is_visible", g_setting_defaults.osd.is_visible);
+        g_setting.osd.is_visible = ctx.has_osd_is_visible ? ctx.osd_is_visible : g_setting_defaults.osd.is_visible;
         break;
     }
 
-    settings_load_osd_element(&g_setting.osd.element[OSD_GOGGLE_TOPFAN_SPEED], "topfan_speed", &g_setting_defaults.osd.element[OSD_GOGGLE_TOPFAN_SPEED]);
-    settings_load_osd_element(&g_setting.osd.element[OSD_GOGGLE_LATENCY_LOCK], "latency_lock", &g_setting_defaults.osd.element[OSD_GOGGLE_LATENCY_LOCK]);
-    settings_load_osd_element(&g_setting.osd.element[OSD_GOGGLE_VTX_TEMP], "vtx_temp", &g_setting_defaults.osd.element[OSD_GOGGLE_VTX_TEMP]);
-    settings_load_osd_element(&g_setting.osd.element[OSD_GOGGLE_VRX_TEMP], "vrx_temp", &g_setting_defaults.osd.element[OSD_GOGGLE_VRX_TEMP]);
-    settings_load_osd_element(&g_setting.osd.element[OSD_GOGGLE_BATTERY_LOW], "battery_low", &g_setting_defaults.osd.element[OSD_GOGGLE_BATTERY_LOW]);
-    settings_load_osd_element(&g_setting.osd.element[OSD_GOGGLE_BATTERY_VOLTAGE], "battery_voltage", &g_setting_defaults.osd.element[OSD_GOGGLE_BATTERY_VOLTAGE]);
-    settings_load_osd_element(&g_setting.osd.element[OSD_GOGGLE_CLOCK_DATE], "clock_date", &g_setting_defaults.osd.element[OSD_GOGGLE_CLOCK_DATE]);
-    settings_load_osd_element(&g_setting.osd.element[OSD_GOGGLE_CLOCK_TIME], "clock_time", &g_setting_defaults.osd.element[OSD_GOGGLE_CLOCK_TIME]);
-    settings_load_osd_element(&g_setting.osd.element[OSD_GOGGLE_CHANNEL], "channel", &g_setting_defaults.osd.element[OSD_GOGGLE_CHANNEL]);
-    settings_load_osd_element(&g_setting.osd.element[OSD_GOGGLE_SD_REC], "sd_rec", &g_setting_defaults.osd.element[OSD_GOGGLE_SD_REC]);
-    settings_load_osd_element(&g_setting.osd.element[OSD_GOGGLE_VLQ], "vlq", &g_setting_defaults.osd.element[OSD_GOGGLE_VLQ]);
-    settings_load_osd_element(&g_setting.osd.element[OSD_GOGGLE_ANT0], "ant0", &g_setting_defaults.osd.element[OSD_GOGGLE_ANT0]);
-    settings_load_osd_element(&g_setting.osd.element[OSD_GOGGLE_ANT1], "ant1", &g_setting_defaults.osd.element[OSD_GOGGLE_ANT1]);
-    settings_load_osd_element(&g_setting.osd.element[OSD_GOGGLE_ANT2], "ant2", &g_setting_defaults.osd.element[OSD_GOGGLE_ANT2]);
-    settings_load_osd_element(&g_setting.osd.element[OSD_GOGGLE_ANT3], "ant3", &g_setting_defaults.osd.element[OSD_GOGGLE_ANT3]);
-    settings_load_osd_element(&g_setting.osd.element[OSD_GOGGLE_TEMP_TOP], "goggle_temp_top", &g_setting_defaults.osd.element[OSD_GOGGLE_TEMP_TOP]);
-#if (0)
-    settings_load_osd_element(&g_setting.osd.element[OSD_GOGGLE_TEMP_LEFT], "goggle_temp_left", &g_setting_defaults.osd.element[OSD_GOGGLE_TEMP_LEFT]);
-    settings_load_osd_element(&g_setting.osd.element[OSD_GOGGLE_TEMP_RIGHT], "goggle_temp_right", &g_setting_defaults.osd.element[OSD_GOGGLE_TEMP_RIGHT]);
-#endif
-    // power
-    g_setting.power.voltage = ini_getl("power", "voltage_mv", g_setting_defaults.power.voltage, SETTING_INI);
-    g_setting.power.warning_type = ini_getl("power", "warning_type", g_setting_defaults.power.warning_type, SETTING_INI);
-    g_setting.power.cell_count_mode = ini_getl("power", "cell_count_mode", g_setting_defaults.power.cell_count_mode, SETTING_INI);
-    g_setting.power.cell_count = ini_getl("power", "cell_count", g_setting_defaults.power.cell_count, SETTING_INI);
-    g_setting.power.osd_display_mode = ini_getl("power", "osd_display_mode", g_setting_defaults.power.osd_display_mode, SETTING_INI);
-    g_setting.power.power_ana = ini_getl("power", "power_ana_rx", g_setting_defaults.power.power_ana, SETTING_INI);
-    g_setting.power.calibration_offset = ini_getl("power", "calibration_offset_mv", g_setting_defaults.power.calibration_offset, SETTING_INI);
-
-    // record
-    g_setting.record.mode_manual = settings_get_bool("record", "mode_manual", g_setting_defaults.record.mode_manual);
-    g_setting.record.format_ts = settings_get_bool("record", "format_ts", g_setting_defaults.record.format_ts);
-    g_setting.record.osd = settings_get_bool("record", "osd", g_setting_defaults.record.osd);
-    g_setting.record.audio = settings_get_bool("record", "audio", g_setting_defaults.record.audio);
-    g_setting.record.audio_source = ini_getl("record", "audio_source", g_setting_defaults.record.audio_source, SETTING_INI);
-    g_setting.record.naming = ini_getl("record", "naming", g_setting_defaults.record.naming, SETTING_INI);
-
-    // image
-    g_setting.image.oled = ini_getl("image", "oled", g_setting_defaults.image.oled, SETTING_INI);
-    g_setting.image.brightness = ini_getl("image", "brightness", g_setting_defaults.image.brightness, SETTING_INI);
-    g_setting.image.saturation = ini_getl("image", "saturation", g_setting_defaults.image.saturation, SETTING_INI);
-    g_setting.image.contrast = ini_getl("image", "contrast", g_setting_defaults.image.contrast, SETTING_INI);
-    g_setting.image.auto_off = ini_getl("image", "auto_off", g_setting_defaults.image.auto_off, SETTING_INI);
-
-    // head tracker
-    g_setting.ht.enable = settings_get_bool("ht", "enable", g_setting_defaults.ht.enable);
-    g_setting.ht.max_angle = ini_getl("ht", "max_angle", g_setting_defaults.ht.max_angle, SETTING_INI);
-    g_setting.ht.acc_x = ini_getl("ht", "acc_x", g_setting_defaults.ht.acc_x, SETTING_INI);
-    g_setting.ht.acc_y = ini_getl("ht", "acc_y", g_setting_defaults.ht.acc_y, SETTING_INI);
-    g_setting.ht.acc_z = ini_getl("ht", "acc_z", g_setting_defaults.ht.acc_z, SETTING_INI);
-    g_setting.ht.gyr_x = ini_getl("ht", "gyr_x", g_setting_defaults.ht.gyr_x, SETTING_INI);
-    g_setting.ht.gyr_y = ini_getl("ht", "gyr_y", g_setting_defaults.ht.gyr_y, SETTING_INI);
-    g_setting.ht.gyr_z = ini_getl("ht", "gyr_z", g_setting_defaults.ht.gyr_z, SETTING_INI);
-    g_setting.ht.alarm_state = ini_getl("ht", "alarm_state", g_setting_defaults.ht.alarm_state, SETTING_INI);
-    g_setting.ht.alarm_angle = ini_getl("ht", "alarm_angle", g_setting_defaults.ht.alarm_angle, SETTING_INI);
-
-    // elrs
-    g_setting.elrs.enable = settings_get_bool("elrs", "enable", g_setting_defaults.elrs.enable);
-
-    // clock
-    g_setting.clock.year = ini_getl("clock", "year", g_setting_defaults.clock.year, SETTING_INI);
-    g_setting.clock.month = ini_getl("clock", "month", g_setting_defaults.clock.month, SETTING_INI);
-    g_setting.clock.day = ini_getl("clock", "day", g_setting_defaults.clock.day, SETTING_INI);
-    g_setting.clock.hour = ini_getl("clock", "hour", g_setting_defaults.clock.hour, SETTING_INI);
-    g_setting.clock.min = ini_getl("clock", "min", g_setting_defaults.clock.min, SETTING_INI);
-    g_setting.clock.sec = ini_getl("clock", "sec", g_setting_defaults.clock.sec, SETTING_INI);
-    g_setting.clock.format = ini_getl("clock", "format", g_setting_defaults.clock.format, SETTING_INI);
-
-    // inputs
-    g_setting.inputs.roller = ini_getl("inputs", "roller", g_setting_defaults.inputs.roller, SETTING_INI);
-    g_setting.inputs.left_click = ini_getl("inputs", "left_click", g_setting_defaults.inputs.left_click, SETTING_INI);
-    g_setting.inputs.left_press = ini_getl("inputs", "left_press", g_setting_defaults.inputs.left_press, SETTING_INI);
-    g_setting.inputs.right_click = ini_getl("inputs", "right_click", g_setting_defaults.inputs.right_click, SETTING_INI);
-    g_setting.inputs.right_press = ini_getl("inputs", "right_press", g_setting_defaults.inputs.right_press, SETTING_INI);
-    g_setting.inputs.right_double_click = ini_getl("inputs", "right_double_click", g_setting_defaults.inputs.right_double_click, SETTING_INI);
-
-    // wifi
-    g_setting.wifi.enable = settings_get_bool("wifi", "enable", g_setting_defaults.wifi.enable);
-    g_setting.wifi.mode = ini_getl("wifi", "mode", g_setting_defaults.wifi.mode, SETTING_INI);
-    ini_gets("wifi", "clientid", g_setting_defaults.wifi.clientid, g_setting.wifi.clientid, WIFI_CLIENTID_MAX, SETTING_INI);
-    ini_gets("wifi", "ap_ssid", g_setting_defaults.wifi.ssid[0], g_setting.wifi.ssid[0], WIFI_SSID_MAX, SETTING_INI);
-    ini_gets("wifi", "ap_passwd", g_setting_defaults.wifi.passwd[0], g_setting.wifi.passwd[0], WIFI_PASSWD_MAX, SETTING_INI);
-    ini_gets("wifi", "sta_ssid", g_setting_defaults.wifi.ssid[1], g_setting.wifi.ssid[1], WIFI_SSID_MAX, SETTING_INI);
-    ini_gets("wifi", "sta_passwd", g_setting_defaults.wifi.passwd[1], g_setting.wifi.passwd[1], WIFI_PASSWD_MAX, SETTING_INI);
-    g_setting.wifi.dhcp = settings_get_bool("wifi", "dhcp", g_setting_defaults.wifi.dhcp);
-    ini_gets("wifi", "ip_addr", g_setting_defaults.wifi.ip_addr, g_setting.wifi.ip_addr, WIFI_NETWORK_MAX, SETTING_INI);
-    ini_gets("wifi", "netmask", g_setting_defaults.wifi.netmask, g_setting.wifi.netmask, WIFI_NETWORK_MAX, SETTING_INI);
-    ini_gets("wifi", "gateway", g_setting_defaults.wifi.gateway, g_setting.wifi.gateway, WIFI_NETWORK_MAX, SETTING_INI);
-    ini_gets("wifi", "dns", g_setting_defaults.wifi.dns, g_setting.wifi.dns, WIFI_NETWORK_MAX, SETTING_INI);
-    g_setting.wifi.rf_channel = ini_getl("wifi", "rf_channel", g_setting_defaults.wifi.rf_channel, SETTING_INI);
-    ini_gets("wifi", "root_pw", g_setting_defaults.wifi.root_pw, g_setting.wifi.root_pw, WIFI_PASSWD_MAX, SETTING_INI);
-    g_setting.wifi.ssh = settings_get_bool("wifi", "ssh", g_setting_defaults.wifi.ssh);
-
-    //  no dial under video mode
+    // no dial under video mode
     g_setting.ease.no_dial = fs_file_exists(NO_DIAL_FILE);
 
-    // storage
-    g_setting.storage.logging = settings_get_bool("storage", "logging", g_setting_defaults.storage.logging);
-
     // language
-    if (!language_config()) {
-        g_setting.language.lang = ini_getl("language", "lang", g_setting_defaults.language.lang, SETTING_INI);
+    if (!language_config() && ctx.has_lang) {
+        g_setting.language.lang = (uint16_t)ctx.lang;
     }
 
     // Check
@@ -489,7 +614,13 @@ void settings_load(void) {
     fs_printf("/sys/class/gpio/export", "%d", GPIO_IS_PRO);
     sprintf(buf, "/sys/class/gpio/gpio%d/direction", GPIO_IS_PRO);
     fs_printf(buf, "in");
-    usleep(1000 * 100);
+    // UNCERTAIN / UNTESTED: Original firmware slept 100ms here before reading the
+    // sysfs GPIO value. Sysfs direction switching on sunxi pinctrl is synchronous
+    // in kernel space, so 1ms should be ample for any external pull-up/down to
+    // settle, but this has not been verified on physical BoxPro hardware. If
+    // BoxPro Pro is ever misdetected as Lite (missing WiFi/ELRS tabs), increase
+    // this delay (e.g. back to 10000us or 100000us).
+    usleep(1000);
     sprintf(buf, "/sys/class/gpio/gpio%d/value", GPIO_IS_PRO);
     FILE *fp = fopen(buf, "r");
     if (!fp) {

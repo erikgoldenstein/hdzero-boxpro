@@ -72,59 +72,51 @@ void dvr_select_audio_source(uint8_t source) {
 }
 
 void dvr_update_vi_conf(video_resolution_t fmt) {
-    pthread_mutex_lock(&dvr_mutex);
+    int width = 1280;
+    int height = 720;
+    int fps = 60;
+
     switch (fmt) {
     case VR_720P50:
-        ini_putl("vi", "width", 1280, REC_CONF);
-        ini_putl("vi", "height", 720, REC_CONF);
-        ini_putl("vi", "fps", 50, REC_CONF);
+        fps = 50;
         break;
     case VR_720P60:
-        ini_putl("vi", "width", 1280, REC_CONF);
-        ini_putl("vi", "height", 720, REC_CONF);
-        ini_putl("vi", "fps", 60, REC_CONF);
+        fps = 60;
         break;
     case VR_720P30:
-        ini_putl("vi", "width", 1280, REC_CONF);
-        ini_putl("vi", "height", 720, REC_CONF);
-        ini_putl("vi", "fps", 30, REC_CONF);
+        fps = 30;
         break;
     case VR_540P90:
-        ini_putl("vi", "width", 1280, REC_CONF);
-        ini_putl("vi", "height", 720, REC_CONF);
-        ini_putl("vi", "fps", 90, REC_CONF);
+        fps = 90;
         break;
     case VR_540P60:
-        ini_putl("vi", "width", 1280, REC_CONF);
-        ini_putl("vi", "height", 720, REC_CONF);
-        ini_putl("vi", "fps", 60, REC_CONF);
+        fps = 60;
         break;
     case VR_960x720P60:
-        ini_putl("vi", "width", 1280, REC_CONF);
-        ini_putl("vi", "height", 720, REC_CONF);
-        ini_putl("vi", "fps", 60, REC_CONF);
+        fps = 60;
         break;
     case VR_540P90_CROP:
-        ini_putl("vi", "width", 1280, REC_CONF);
-        ini_putl("vi", "height", 720, REC_CONF);
-        ini_putl("vi", "fps", 90, REC_CONF);
+        fps = 90;
         break;
     case VR_1080P30:
-        ini_putl("vi", "width", 1280, REC_CONF);
-        ini_putl("vi", "height", 720, REC_CONF);
-        ini_putl("vi", "fps", 60, REC_CONF);
+        fps = 60;
         break;
     case VR_1080P50:
-        ini_putl("vi", "width", 1280, REC_CONF);
-        ini_putl("vi", "height", 720, REC_CONF);
-        ini_putl("vi", "fps", 50, REC_CONF);
+        fps = 50;
         break;
     case VR_1080P60:
-        ini_putl("vi", "width", 1280, REC_CONF);
-        ini_putl("vi", "height", 720, REC_CONF);
-        ini_putl("vi", "fps", 59, REC_CONF); // If set fps to 60, DVR is wrong. I don't why. 59 or 61 is ok.
+        fps = 59; // If set fps to 60, DVR is wrong. I don't why. 59 or 61 is ok.
         break;
     }
+
+    pthread_mutex_lock(&dvr_mutex);
+    // Avoid up to 3 full JFFS2/flash file rewrites of REC_CONF when values already match.
+    if (ini_getl("vi", "width", -1, REC_CONF) != width)
+        ini_putl("vi", "width", width, REC_CONF);
+    if (ini_getl("vi", "height", -1, REC_CONF) != height)
+        ini_putl("vi", "height", height, REC_CONF);
+    if (ini_getl("vi", "fps", -1, REC_CONF) != fps)
+        ini_putl("vi", "fps", fps, REC_CONF);
     pthread_mutex_unlock(&dvr_mutex);
 
     LOGI("update_record_vi_conf: fmt=%d", fmt);
