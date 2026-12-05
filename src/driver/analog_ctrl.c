@@ -176,7 +176,7 @@ void analog_ctrl_tick_rssi(void) {
     pthread_mutex_unlock(&g_ac_mutex);
 }
 
-int analog_ctrl_tick_ctrl(void) {
+int analog_ctrl_tick_ctrl(uint8_t *target_is_pal) {
     if (g_hw_stat.source_mode != SOURCE_MODE_AV)
         return 0;
     pthread_mutex_lock(&g_ac_mutex);
@@ -185,9 +185,21 @@ int analog_ctrl_tick_ctrl(void) {
         apply_settings_locked();
         g_ac_inited = true;
     }
+    /* Keep the guard anchored to the format the hardware actually runs. The
+     * stock AV_in_detect() path or a manual source switch can change av_pal
+     * without going through the guard; a stale current_is_pal would make the
+     * guard treat the live format as "opposite" and flip to the wrong one. */
+    uint8_t hw_pal = g_hw_stat.av_pal ? 1 : 0;
+    if (g_t1_ctrl.current_is_pal != hw_pal) {
+        g_t1_ctrl.current_is_pal = hw_pal;
+        g_t1_ctrl.opposite_fmt_since_us = 0;
+    }
+
     uint64_t now = monotonic_us();
     ap_reg_bus_t bus = get_hw_bus();
     int fmt_sw = ap_t1_tick_ctrl(&g_t1_ctrl, &bus, now);
+    if (fmt_sw == 1 && target_is_pal)
+        *target_is_pal = g_t1_ctrl.current_is_pal;
 
     /* Publish live telemetry to /tmp/analog_meta.bin at ~10 Hz for record process */
     if (now >= g_last_ipc_us + 100000ULL) {

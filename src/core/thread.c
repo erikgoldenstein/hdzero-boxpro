@@ -161,8 +161,9 @@ static void *thread_peripheral(void *ptr) {
             analog_ctrl_tick_rssi();
         }
         if ((j % 10) == 0) {
-            if (analog_ctrl_tick_ctrl() == 1) {
-                record_vtmg_change |= AV_apply_format_switch();
+            uint8_t target_is_pal = 0;
+            if (analog_ctrl_tick_ctrl(&target_is_pal) == 1) {
+                record_vtmg_change |= AV_apply_format_switch(target_is_pal);
             }
         }
         if (j > 50) {

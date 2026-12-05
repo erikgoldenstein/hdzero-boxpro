@@ -100,7 +100,7 @@ void Analog_Module_Power(bool Force);
 
 int HDZERO_detect();
 int AV_in_detect();
-int AV_apply_format_switch(void);
+int AV_apply_format_switch(uint8_t is_pal);
 int HDMI_in_detect();
 
 int Get_VideoLatancy_status(); // ret: 0=unlocked, 1=locked

@@ -16,8 +16,9 @@ void analog_ctrl_publish_ipc(bool analog_active);
 void analog_ctrl_tick_rssi(void);
 
 /* Control & lock telemetry poll (~50 Hz over I2C-2).
- * Returns 1 if format_guard validated a genuine PAL<->NTSC switch. */
-int analog_ctrl_tick_ctrl(void);
+ * Returns 1 if format_guard validated a genuine PAL<->NTSC switch; the
+ * validated format (1 = PAL, 0 = NTSC) is written to *target_is_pal. */
+int analog_ctrl_tick_ctrl(uint8_t *target_is_pal);
 
 #ifdef __cplusplus
 }

@@ -915,13 +915,15 @@ int AV_in_detect() // return = 1: vtmg to V536 changed
     return ret;
 }
 
-int AV_apply_format_switch(void) {
+int AV_apply_format_switch(uint8_t is_pal) {
+    is_pal = is_pal ? 1 : 0;
     pthread_mutex_lock(&hardware_mutex);
-    if (g_hw_stat.source_mode != SOURCE_MODE_AV) {
+    // Set (never toggle) the validated format; a no-op if already applied.
+    if (g_hw_stat.source_mode != SOURCE_MODE_AV || g_hw_stat.av_pal == is_pal) {
         pthread_mutex_unlock(&hardware_mutex);
         return 0;
     }
-    g_hw_stat.av_pal = g_hw_stat.av_pal ? 0 : 1;
+    g_hw_stat.av_pal = is_pal;
     g_hw_stat.av_valid = 0;
 
     TP2825_Switch_Mode(g_hw_stat.av_pal);
