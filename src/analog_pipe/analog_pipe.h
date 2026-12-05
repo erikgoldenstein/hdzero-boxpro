@@ -148,6 +148,24 @@ typedef struct {
 
 void ap_predict_live_latency(const ap_module_selection_t *sel, ap_latency_estimate_t *out);
 
+/* Runtime CPU budget guard for the DVR Tier 2 path. Measured per-frame
+ * pipeline time is tracked as an EMA; while it exceeds the frame budget the
+ * most expensive still-enabled module is shed (mc_temporal, chroma_map,
+ * click_map, line_slip, agc_norm) so recording degrades to fewer modules
+ * instead of dropping frames. Shed modules stay off until re-init. */
+typedef struct {
+    float budget_ms;     /* Frame period * headroom (e.g. 0.75 * 1000 / fps) */
+    float ema_ms;        /* EMA of measured pipeline time */
+    uint32_t over_count; /* Consecutive over-budget frames */
+    uint32_t shed_mask;  /* Bit i set = AP_LOAD_SHED_ORDER[i] shed */
+} ap_load_guard_t;
+
+void ap_load_guard_init(ap_load_guard_t *g, float budget_ms);
+/* Feed one frame time; returns the name of a module it just shed, or NULL. */
+const char *ap_load_guard_update(ap_load_guard_t *g, ap_pipeline_t *pipe, float frame_ms);
+/* True unless the guard has shed this module. */
+bool ap_load_guard_allows(const ap_load_guard_t *g, const char *name);
+
 #ifdef __cplusplus
 }
 #endif

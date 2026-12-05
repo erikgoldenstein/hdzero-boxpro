@@ -525,6 +525,55 @@ static void test_suite_5_smooth_pan(void) {
     sim_buf_free(&work);
 }
 
+/* Suite 7: DVR CPU budget guard sheds the heaviest modules when over budget */
+static void test_suite_7_load_guard(void) {
+    printf("\n=== Suite 7: DVR Tier 2 CPU Budget Guard ===\n");
+    ap_pipeline_t pipe;
+    ap_pipeline_init(&pipe, SIM_W, SIM_H);
+    ap_pipeline_add(&pipe, ap_mod_agc_norm_create(NULL));
+    ap_pipeline_add(&pipe, ap_mod_line_slip_create(NULL));
+    ap_pipeline_add(&pipe, ap_mod_click_map_create(NULL));
+    ap_pipeline_add(&pipe, ap_mod_mc_temporal_create(NULL));
+    ap_pipeline_add(&pipe, ap_mod_chroma_map_create(NULL));
+
+    /* Synthetic per-module costs (ms) roughly 10x the host timings, as a
+     * stand-in for a Cortex-A7; budget = 0.75 * 16.7 ms (60 fps). */
+    const char *names[] = {"agc_norm", "line_slip", "click_map", "mc_temporal", "chroma_map"};
+    const float cost[] = {0.7f, 5.0f, 74.0f, 140.0f, 150.0f};
+    ap_load_guard_t guard;
+    ap_load_guard_init(&guard, 0.75f * 1000.0f / 60.0f);
+
+    int frames_over = 0;
+    const char *first_shed = NULL;
+    for (int f = 0; f < 120; f++) {
+        float t = 0.0f;
+        for (int i = 0; i < 5; i++) {
+            ap_module_t *m = ap_pipeline_find(&pipe, names[i]);
+            if (m && m->enabled)
+                t += cost[i];
+        }
+        if (t > guard.budget_ms)
+            frames_over++;
+        const char *shed = ap_load_guard_update(&guard, &pipe, t);
+        if (shed && !first_shed)
+            first_shed = shed;
+    }
+    float final_t = 0.0f;
+    for (int i = 0; i < 5; i++) {
+        ap_module_t *m = ap_pipeline_find(&pipe, names[i]);
+        if (m && m->enabled)
+            final_t += cost[i];
+    }
+    printf("  First shed: %s, over-budget frames: %d/120, final cost %.1f ms (budget %.1f ms), shed_mask=0x%02x\n",
+           first_shed ? first_shed : "none", frames_over, final_t, guard.budget_ms, guard.shed_mask);
+    check_cond("Load guard sheds mc_temporal first", first_shed && strcmp(first_shed, "mc_temporal") == 0);
+    check_cond("Load guard converges under budget within a few frames",
+               final_t <= guard.budget_ms && frames_over <= 6);
+    check_cond("Load guard keeps cheap modules that fit (agc_norm, line_slip)",
+               ap_load_guard_allows(&guard, "agc_norm") && ap_load_guard_allows(&guard, "line_slip"));
+    ap_pipeline_destroy(&pipe);
+}
+
 /* Suite 6: Fast-Roll Ghosting Stress Test (20 px/frame ~850 deg/s, 9 dB CNR) */
 static void test_suite_6_fast_roll_ghost(const char *dump_dir) {
     printf("\n=== Suite 6: Fast-Roll Ghosting Stress Test (20 px/frame, 9.0 dB CNR) ===\n");
@@ -614,6 +663,7 @@ int main(int argc, char **argv) {
     test_suite_4_slip_and_agc();
     test_suite_5_smooth_pan();
     test_suite_6_fast_roll_ghost(dump_dir);
+    test_suite_7_load_guard();
 
     printf("\n=====================================================================\n");
     if (g_failures == 0) {

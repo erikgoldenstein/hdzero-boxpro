@@ -23,6 +23,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <time.h>
 #include <string.h>
 
 #include "vi2venc.h"
@@ -858,7 +859,12 @@ static void* vi2venc_analogProc(void *arg)
     memset(&ipc, 0, sizeof(ipc));
     ipc.cnr_db = 12.0f;
     ipc.hlock_ok = 1;
-    ipc.t2_agc_norm = ipc.t2_line_slip = ipc.t2_click_map = ipc.t2_mc_temporal = ipc.t2_chroma_map = 1;
+    // t2_* stay 0 if the IPC file cannot be read: fail safe to pass-through.
+
+    // Keep pipeline time under 75% of the frame period; shed heavy modules otherwise.
+    int fps = vv->viParams.fps > 0 ? vv->viParams.fps : 60;
+    ap_load_guard_t guard;
+    ap_load_guard_init(&guard, 0.75f * 1000.0f / (float)fps);
 
     while (!vv->bExit) {
         VIDEO_FRAME_INFO_S frameInfo;
@@ -869,11 +875,11 @@ static void* vi2venc_analogProc(void *arg)
 
         if ((frame_idx & 7u) == 0) {
             ap_ipc_read(&ipc);
-            ap_pipeline_set_enabled(&pipe, "agc_norm", ipc.t2_agc_norm != 0);
-            ap_pipeline_set_enabled(&pipe, "line_slip", ipc.t2_line_slip != 0);
-            ap_pipeline_set_enabled(&pipe, "click_map", ipc.t2_click_map != 0);
-            ap_pipeline_set_enabled(&pipe, "mc_temporal", ipc.t2_mc_temporal != 0);
-            ap_pipeline_set_enabled(&pipe, "chroma_map", ipc.t2_chroma_map != 0);
+            ap_pipeline_set_enabled(&pipe, "agc_norm", ipc.t2_agc_norm && ap_load_guard_allows(&guard, "agc_norm"));
+            ap_pipeline_set_enabled(&pipe, "line_slip", ipc.t2_line_slip && ap_load_guard_allows(&guard, "line_slip"));
+            ap_pipeline_set_enabled(&pipe, "click_map", ipc.t2_click_map && ap_load_guard_allows(&guard, "click_map"));
+            ap_pipeline_set_enabled(&pipe, "mc_temporal", ipc.t2_mc_temporal && ap_load_guard_allows(&guard, "mc_temporal"));
+            ap_pipeline_set_enabled(&pipe, "chroma_map", ipc.t2_chroma_map && ap_load_guard_allows(&guard, "chroma_map"));
         }
 
         uint32_t w = frameInfo.VFrame.mWidth ? frameInfo.VFrame.mWidth : (uint32_t)vv->viParams.width;
@@ -886,6 +892,8 @@ static void* vi2venc_analogProc(void *arg)
             uint32_t y_sz = y_stride * h;
             uint32_t uv_sz = uv_stride * (h / 2);
 
+            struct timespec t0, t1;
+            clock_gettime(CLOCK_MONOTONIC, &t0);
             AW_MPI_SYS_MmzFlushCache(frameInfo.VFrame.mPhyAddr[0], frameInfo.VFrame.mpVirAddr[0], y_sz);
             AW_MPI_SYS_MmzFlushCache(frameInfo.VFrame.mPhyAddr[1], frameInfo.VFrame.mpVirAddr[1], uv_sz);
 
@@ -911,6 +919,15 @@ static void* vi2venc_analogProc(void *arg)
 
             AW_MPI_SYS_MmzFlushCache(frameInfo.VFrame.mPhyAddr[0], frameInfo.VFrame.mpVirAddr[0], y_sz);
             AW_MPI_SYS_MmzFlushCache(frameInfo.VFrame.mPhyAddr[1], frameInfo.VFrame.mpVirAddr[1], uv_sz);
+
+            clock_gettime(CLOCK_MONOTONIC, &t1);
+            float frame_ms = (float)(t1.tv_sec - t0.tv_sec) * 1000.0f +
+                             (float)(t1.tv_nsec - t0.tv_nsec) * 1e-6f;
+            const char *shed = ap_load_guard_update(&guard, &pipe, frame_ms);
+            if (shed) {
+                LOGW("analogProc: over CPU budget (%.1f ms > %.1f ms), shedding %s",
+                     frame_ms, guard.budget_ms, shed);
+            }
         }
 
         if (AW_MPI_VENC_SendFrame(vv->veChn, &frameInfo, 100) != SUCCESS) {

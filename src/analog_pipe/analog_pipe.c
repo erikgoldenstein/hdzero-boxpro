@@ -218,3 +218,52 @@ void ap_predict_live_latency(const ap_module_selection_t *sel, ap_latency_estima
     out->cpu_ms = cpu_ms;
     out->added_live_ms = 2.0f * frame_ms + cpu_ms + extra_stall;
 }
+
+static const char *const AP_LOAD_SHED_ORDER[] = {
+    "mc_temporal", "chroma_map", "click_map", "line_slip", "agc_norm",
+};
+#define AP_LOAD_SHED_COUNT (sizeof(AP_LOAD_SHED_ORDER) / sizeof(AP_LOAD_SHED_ORDER[0]))
+
+void ap_load_guard_init(ap_load_guard_t *g, float budget_ms) {
+    if (!g)
+        return;
+    memset(g, 0, sizeof(*g));
+    g->budget_ms = budget_ms > 0.0f ? budget_ms : 12.5f;
+}
+
+bool ap_load_guard_allows(const ap_load_guard_t *g, const char *name) {
+    if (!g || !name)
+        return true;
+    for (size_t i = 0; i < AP_LOAD_SHED_COUNT; i++) {
+        if (strcmp(AP_LOAD_SHED_ORDER[i], name) == 0)
+            return (g->shed_mask & (1u << i)) == 0;
+    }
+    return true;
+}
+
+const char *ap_load_guard_update(ap_load_guard_t *g, ap_pipeline_t *pipe, float frame_ms) {
+    if (!g || !pipe)
+        return NULL;
+    g->ema_ms = (g->ema_ms <= 0.0f) ? frame_ms : (0.7f * g->ema_ms + 0.3f * frame_ms);
+
+    /* Shed after 4 consecutive over-budget frames, or at once on a frame that
+     * blows 3x the budget (avoids multi-second stalls on very slow modules). */
+    bool over = g->ema_ms > g->budget_ms;
+    g->over_count = over ? g->over_count + 1 : 0;
+    if (!(g->over_count >= 4 || frame_ms > 3.0f * g->budget_ms))
+        return NULL;
+
+    for (size_t i = 0; i < AP_LOAD_SHED_COUNT; i++) {
+        if (g->shed_mask & (1u << i))
+            continue;
+        ap_module_t *mod = ap_pipeline_find(pipe, AP_LOAD_SHED_ORDER[i]);
+        if (!mod || !mod->enabled)
+            continue;
+        g->shed_mask |= (1u << i);
+        mod->enabled = false;
+        g->over_count = 0;
+        g->ema_ms = 0.0f; /* re-measure without the shed module */
+        return AP_LOAD_SHED_ORDER[i];
+    }
+    return NULL;
+}
