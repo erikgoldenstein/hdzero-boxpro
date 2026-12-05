@@ -271,6 +271,11 @@ typedef struct {
     bool t2_click_map;
     bool t2_mc_temporal;
     bool t2_chroma_map;
+    /* GPADC0 -> CNR calibration (setting.ini [analog] gpadc_floor / gpadc_per_db_x10).
+     * Defaults are unmeasured estimates; fit them from the 1 Hz
+     * "analog_ctrl: gpadc0 raw=" log lines during an RF sweep on hardware. */
+    int gpadc_floor;
+    int gpadc_per_db_x10;
 } setting_analog_t;
 
 typedef struct {

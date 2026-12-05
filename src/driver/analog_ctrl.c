@@ -17,6 +17,7 @@ static pthread_mutex_t g_ac_mutex = PTHREAD_MUTEX_INITIALIZER;
 static ap_t1_ctrl_t g_t1_ctrl;
 static bool g_ac_inited = false;
 static uint64_t g_last_ipc_us = 0;
+static uint64_t g_last_log_us = 0;
 
 static uint64_t monotonic_us(void) {
     struct timespec ts;
@@ -87,6 +88,8 @@ static void apply_settings_locked(void) {
     /* Use verified glitch-free FPGA 0x87 saturation register for chroma roll-off */
     g_t1_ctrl.cfg.use_fpga_sat_fallback = true;
     g_t1_ctrl.cfg.nominal_sat = (uint8_t)(g_setting.image.saturation << 2);
+    g_t1_ctrl.noise_model.gpadc_floor = (float)g_setting.analog.gpadc_floor;
+    g_t1_ctrl.noise_model.gpadc_per_db = (float)g_setting.analog.gpadc_per_db_x10 * 0.1f;
 }
 
 static void publish_ipc_locked(bool analog_active) {
@@ -171,8 +174,18 @@ void analog_ctrl_tick_rssi(void) {
         apply_settings_locked();
         g_ac_inited = true;
     }
+    uint64_t now = monotonic_us();
     ap_reg_bus_t bus = get_hw_bus();
-    ap_t1_tick_rssi(&g_t1_ctrl, &bus, monotonic_us());
+    ap_t1_tick_rssi(&g_t1_ctrl, &bus, now);
+
+    /* 1 Hz raw telemetry so the GPADC0 -> CNR mapping can be fitted on hardware */
+    if (now >= g_last_log_us + 1000000ULL) {
+        g_last_log_us = now;
+        int raw = (g_hw_stat.av_chid == 0) ? gpdac0_get() : -1;
+        LOGI("analog_ctrl: gpadc0 raw=%d cnr=%.1f env=%.1f vol=%.2f lock=%.2f tp01=0x%02x state=%d",
+             raw, g_t1_ctrl.cnr_raw_db, g_t1_ctrl.cnr_env_db, g_t1_ctrl.fade_vol_db,
+             g_t1_ctrl.lock_integrity, g_t1_ctrl.last_tp_status, (int)g_t1_ctrl.state);
+    }
     pthread_mutex_unlock(&g_ac_mutex);
 }
 

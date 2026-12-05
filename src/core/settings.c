@@ -62,6 +62,8 @@ const setting_t g_setting_defaults = {
         .t2_click_map = false,
         .t2_mc_temporal = false,
         .t2_chroma_map = false,
+        .gpadc_floor = 620,
+        .gpadc_per_db_x10 = 950,
     },
     .image = {
         .oled = 12,
@@ -547,6 +549,10 @@ static int settings_browse_cb(const char *section, const char *key, const char *
             g_setting.analog.t2_mc_temporal = parse_bool_value(value);
         else if (strcasecmp(key, "t2_chroma_map") == 0)
             g_setting.analog.t2_chroma_map = parse_bool_value(value);
+        else if (strcasecmp(key, "gpadc_floor") == 0 && parse_long_value(value, &v))
+            g_setting.analog.gpadc_floor = (int)v;
+        else if (strcasecmp(key, "gpadc_per_db_x10") == 0 && parse_long_value(value, &v) && v > 0)
+            g_setting.analog.gpadc_per_db_x10 = (int)v;
     } else if (strcasecmp(section, "language") == 0) {
         if (strcasecmp(key, "lang") == 0 && parse_long_value(value, &v)) {
             ctx->has_lang = true;
