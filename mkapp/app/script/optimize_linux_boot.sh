@@ -22,8 +22,10 @@
 #       Backs up /etc/init.d, disables non-essential boot daemons (syslog/klog),
 #       and defers record/sdstat/services so they don't compete for CPU/JFFS2
 #       I/O during analog bring-up.
-#       Requires --confirm-init-risk and a prior --inspect dump (unless
-#       --skip-inspect-check is passed).
+#       Requires --confirm-init-risk, a prior --inspect dump (unless
+#       --skip-inspect-check is passed) and /mnt/extsd/DEVELOP_HOOK_SEEN, proof
+#       that stock init runs develop.sh so SD rollback works (unless
+#       --skip-rollback-hook-check is passed). Same marker check for --apply-uboot.
 #       OPTIONAL RISKY FLAGS (OFF by default):
 #         --dry-run            Preview changes without modifying /etc/init.d.
 #         --shorten-sleeps     Shorten standalone `sleep 2..9` lines to 200ms
@@ -61,6 +63,10 @@ SD_DIR="/mnt/extsd"
 BACKUP_LOCAL="/etc/init.d.bootopt.bak"
 BACKUP_SD="${SD_DIR}/boot_backup"
 INSPECT_LOG="${SD_DIR}/boot_inspect.log"
+# Written by develop_fastboot.sh (installed as /mnt/extsd/develop.sh) on every
+# boot it runs. Its presence proves stock init executes the SD develop.sh hook,
+# which is the only no-UART path for RUN_BOOT_RESTORE rollback.
+HOOK_MARKER="${SD_DIR}/DEVELOP_HOOK_SEEN"
 OPT_LOG="${SD_DIR}/boot_optimize.log"
 
 DRY_RUN=0
@@ -68,6 +74,7 @@ CONFIRM_INIT=0
 SHORTEN_SLEEPS=0
 NO_SD_WAIT=0
 SKIP_INSPECT_CHECK=0
+SKIP_HOOK_CHECK=0
 CONFIRM_UBOOT=0
 ALLOW_UBOOT_FLASH=0
 ZERO_BOOTDELAY=0
@@ -92,11 +99,12 @@ parse_args() {
             --shorten-sleeps) SHORTEN_SLEEPS=1 ;;
             --no-sd-wait) NO_SD_WAIT=1 ;;
             --skip-inspect-check) SKIP_INSPECT_CHECK=1 ;;
+            --skip-rollback-hook-check) SKIP_HOOK_CHECK=1 ;;
             --confirm-no-uart-risk) CONFIRM_UBOOT=1 ;;
             --allow-uboot-flash) ALLOW_UBOOT_FLASH=1 ;;
             --zero-bootdelay) ZERO_BOOTDELAY=1 ;;
             -h|--help)
-                sed -n '2,52p' "$0"
+                sed -n '2,58p' "$0"
                 exit 0
                 ;;
             *)
@@ -118,6 +126,20 @@ require_prior_inspect() {
     if [ ! -f "${INSPECT_LOG}" ] && [ ! -f "/tmp/boot_inspect.log" ]; then
         log_msg "REFUSING: No prior --inspect dump found (${INSPECT_LOG})."
         log_msg "Run '$0 --inspect' first and review the log, or pass --skip-inspect-check to override."
+        exit 1
+    fi
+}
+
+require_rollback_hook() {
+    if [ "$SKIP_HOOK_CHECK" -eq 1 ]; then
+        return 0
+    fi
+    if [ ! -f "${HOOK_MARKER}" ]; then
+        log_msg "REFUSING: ${HOOK_MARKER} not found."
+        log_msg "That marker is written by develop_fastboot.sh when stock init runs"
+        log_msg "/mnt/extsd/develop.sh. Without proof the hook runs, RUN_BOOT_RESTORE"
+        log_msg "cannot roll back a broken boot without UART. Install develop.sh, boot"
+        log_msg "once, then retry (or pass --skip-rollback-hook-check if you have UART)."
         exit 1
     fi
 }
@@ -223,6 +245,7 @@ do_apply_init() {
             exit 1
         fi
         require_prior_inspect
+        require_rollback_hook
         check_initd_writable || exit 1
         backup_initd
     fi
@@ -384,6 +407,7 @@ do_apply_uboot() {
     fi
 
     require_prior_inspect
+    require_rollback_hook
 
     if ! command -v fw_printenv >/dev/null 2>&1 || ! command -v fw_setenv >/dev/null 2>&1; then
         log_msg "ERROR: fw_printenv / fw_setenv are not installed on this OS image."

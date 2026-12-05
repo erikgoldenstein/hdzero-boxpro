@@ -29,6 +29,14 @@
 # UNCERTAIN / UNTESTED:
 #   Assumes the BoxPro OS init script invokes /mnt/extsd/develop.sh when
 #   present on the SD card, matching standard HDZero Goggle / BoxPro behavior.
+#   This script writes /mnt/extsd/DEVELOP_HOOK_SEEN each time it runs; if that
+#   file never appears after a boot, the hook is not run and SD rollback will
+#   NOT work, so optimize_linux_boot.sh refuses to modify init or U-Boot.
+
+# Prove to optimize_linux_boot.sh that stock init really runs this hook, so
+# the RUN_BOOT_RESTORE rollback below is reachable without UART. It refuses
+# --apply-init / --apply-uboot until this marker exists.
+date > /mnt/extsd/DEVELOP_HOOK_SEEN 2>/dev/null || : > /mnt/extsd/DEVELOP_HOOK_SEEN
 
 OPT_SCRIPT="/mnt/extsd/optimize_linux_boot.sh"
 if [ ! -f "${OPT_SCRIPT}" ] && [ -f "/mnt/app/script/optimize_linux_boot.sh" ]; then
