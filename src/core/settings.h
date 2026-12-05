@@ -266,7 +266,7 @@ typedef struct {
     bool t1_peaking_coring;
     bool t1_contrast_headroom;
     bool t1_discrete_fsm;
-    /* Tier 2 (V536 NV21 software modules on live view) */
+    /* Tier 2 (V536 NV21 software modules, DVR recordings only) */
     bool t2_agc_norm;
     bool t2_line_slip;
     bool t2_click_map;

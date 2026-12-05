@@ -183,40 +183,16 @@ int ap_pipeline_process(ap_pipeline_t *pipe, ap_nv21_frame_t *frame, ap_frame_me
     return 0;
 }
 
-void ap_predict_live_latency(const ap_module_selection_t *sel, ap_latency_estimate_t *out) {
+void ap_summarize_selection(const ap_module_selection_t *sel, ap_selection_summary_t *out) {
     if (!sel || !out)
         return;
     memset(out, 0, sizeof(*out));
-
-    bool any_t2 = sel->t2_agc_norm || sel->t2_line_slip || sel->t2_click_map ||
-                  sel->t2_mc_temporal || sel->t2_chroma_map;
-    out->uses_v536_path = any_t2;
+    out->added_live_ms = 0.0f;
+    out->dvr_modules = (uint32_t)sel->t2_agc_norm + (uint32_t)sel->t2_line_slip +
+                       (uint32_t)sel->t2_click_map + (uint32_t)sel->t2_mc_temporal +
+                       (uint32_t)sel->t2_chroma_map;
+    out->dvr_uses_cpu_path = out->dvr_modules > 0;
     out->subopt_mc_noclick = (sel->t2_mc_temporal && !sel->t2_click_map);
-
-    if (!any_t2) {
-        /* FPGA direct pass-through: Tier 1 runs purely on I2C control plane (0 ms added) */
-        out->added_live_ms = 0.0f;
-        out->cpu_ms = 0.0f;
-        return;
-    }
-
-    float frame_ms = sel->is_pal ? 20.0f : (1000.0f / 60.0f);
-    float cpu_ms = 1.5f; /* ION cache invalidate/clean + VI/VO sync overhead */
-    if (sel->t2_agc_norm)
-        cpu_ms += 0.3f;
-    if (sel->t2_line_slip)
-        cpu_ms += 0.7f;
-    if (sel->t2_click_map)
-        cpu_ms += 3.5f;
-    if (sel->t2_mc_temporal)
-        cpu_ms += 5.5f;
-    if (sel->t2_chroma_map)
-        cpu_ms += 1.5f;
-
-    /* V536 VI capture (1 frame) + CPU compute + VO V-sync scanout (1 frame) */
-    float extra_stall = (cpu_ms > frame_ms) ? frame_ms : 0.0f;
-    out->cpu_ms = cpu_ms;
-    out->added_live_ms = 2.0f * frame_ms + cpu_ms + extra_stall;
 }
 
 static const char *const AP_LOAD_SHED_ORDER[] = {

@@ -73,7 +73,8 @@ static void test_suite_1_modular_api(void) {
                removed == m_click && pipe.count == 4 && ap_pipeline_find(&pipe, "click_map") == NULL);
     removed->ops->destroy(removed);
 
-    /* Verify predicted live-view latency model (Race / Pretty / Custom) */
+    /* Verify selection summary: live view never pays latency (FPGA direct);
+     * Tier 2 only moves DVR onto the CPU path. */
     ap_module_selection_t sel_race = {
         .is_pal = false,
         .t1_format_guard = true, .t1_chroma_rolloff = true, .t1_peaking_coring = true,
@@ -85,13 +86,13 @@ static void test_suite_1_modular_api(void) {
     ap_module_selection_t sel_subopt = sel_race;
     sel_subopt.t2_mc_temporal = true;
 
-    ap_latency_estimate_t est_race, est_pretty, est_subopt;
-    ap_predict_live_latency(&sel_race, &est_race);
-    ap_predict_live_latency(&sel_pretty, &est_pretty);
-    ap_predict_live_latency(&sel_subopt, &est_subopt);
-    check_cond("Latency model: Race = 0.0 ms (FPGA Direct), Pretty ~46 ms, subopt MC-no-Click flagged",
-               !est_race.uses_v536_path && est_race.added_live_ms == 0.0f &&
-               est_pretty.uses_v536_path && est_pretty.added_live_ms > 40.0f && est_pretty.added_live_ms < 52.0f &&
+    ap_selection_summary_t est_race, est_pretty, est_subopt;
+    ap_summarize_selection(&sel_race, &est_race);
+    ap_summarize_selection(&sel_pretty, &est_pretty);
+    ap_summarize_selection(&sel_subopt, &est_subopt);
+    check_cond("Selection summary: live +0 ms always, Race DVR hw, Pretty DVR 5 modules on CPU, subopt flagged",
+               est_race.added_live_ms == 0.0f && !est_race.dvr_uses_cpu_path &&
+               est_pretty.added_live_ms == 0.0f && est_pretty.dvr_uses_cpu_path && est_pretty.dvr_modules == 5 &&
                est_subopt.subopt_mc_noclick);
 
     sim_buf_free(&a);

@@ -122,7 +122,7 @@ int ap_pipeline_set_enabled(ap_pipeline_t *pipe, const char *name, bool enabled)
 
 int ap_pipeline_process(ap_pipeline_t *pipe, ap_nv21_frame_t *frame, ap_frame_meta_t *meta);
 
-/* Predicted live-view latency model for UI display & verification */
+/* Module selection (Tier 1 live control + Tier 2 DVR post-processing) */
 typedef struct {
     bool is_pal;
     /* Tier 1 (0 ms hardware control plane) */
@@ -131,7 +131,7 @@ typedef struct {
     bool t1_peaking_coring;
     bool t1_contrast_headroom;
     bool t1_discrete_fsm;
-    /* Tier 2 (V536 NV21 software modules on live view) */
+    /* Tier 2 (V536 NV21 software modules, DVR recording only) */
     bool t2_agc_norm;
     bool t2_line_slip;
     bool t2_click_map;
@@ -140,13 +140,16 @@ typedef struct {
 } ap_module_selection_t;
 
 typedef struct {
-    float added_live_ms;  /* Predicted added glass-to-glass live latency (ms) */
-    float cpu_ms;         /* Estimated dual Cortex-A7 + NEON frame compute (ms) */
-    bool uses_v536_path;  /* false = 0 ms FPGA direct, true = V536 VI->VO path */
-    bool subopt_mc_noclick; /* True if MC Temporal is enabled without Click MAP */
-} ap_latency_estimate_t;
+    /* Live view always stays on the FPGA direct path: Tier 1 is I2C control
+     * only and Tier 2 runs solely in the DVR record process, so the selection
+     * never adds live glass-to-glass latency. */
+    float added_live_ms;      /* Always 0 */
+    uint32_t dvr_modules;     /* Number of enabled Tier 2 DVR modules */
+    bool dvr_uses_cpu_path;   /* true = DVR leaves the VI->VENC hardware tunnel */
+    bool subopt_mc_noclick;   /* True if MC Temporal is enabled without Click MAP */
+} ap_selection_summary_t;
 
-void ap_predict_live_latency(const ap_module_selection_t *sel, ap_latency_estimate_t *out);
+void ap_summarize_selection(const ap_module_selection_t *sel, ap_selection_summary_t *out);
 
 /* Runtime CPU budget guard for the DVR Tier 2 path. Measured per-frame
  * pipeline time is tracked as an EMA; while it exceeds the frame budget the

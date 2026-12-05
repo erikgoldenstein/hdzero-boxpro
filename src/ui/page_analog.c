@@ -99,30 +99,30 @@ static void sync_ui_from_settings(void) {
 
     if (label_latency) {
         ap_module_selection_t sel;
-        ap_latency_estimate_t est;
+        ap_selection_summary_t sum;
         page_analog_get_selection(&sel);
-        ap_predict_live_latency(&sel, &est);
+        ap_summarize_selection(&sel, &sum);
 
+        /* Live view is always FPGA direct; Tier 2 only post-processes DVR. */
         char buf[160];
         const char *fmt_str = sel.is_pal ? "PAL 50Hz" : "NTSC 60Hz";
-        if (!est.uses_v536_path) {
-            snprintf(buf, sizeof(buf), "#00FF00 +0.0 ms#  (FPGA Direct, %s)", fmt_str);
-        } else if (!sel.t2_mc_temporal) {
-            snprintf(buf, sizeof(buf), "#FFD700 ~%.1f ms#  (V536 Spatial, CPU %.1f ms, %s)",
-                     est.added_live_ms, est.cpu_ms, fmt_str);
+        if (!sum.dvr_uses_cpu_path) {
+            snprintf(buf, sizeof(buf), "#00FF00 Live +0 ms# (FPGA direct, %s), DVR hw", fmt_str);
         } else {
-            snprintf(buf, sizeof(buf), "#FF8800 ~%.1f ms#  (V536 Full MAP, CPU %.1f ms, %s)",
-                     est.added_live_ms, est.cpu_ms, fmt_str);
+            snprintf(buf, sizeof(buf), "#00FF00 Live +0 ms# (%s), #FFD700 DVR %u mod CPU#",
+                     fmt_str, (unsigned)sum.dvr_modules);
         }
         lv_label_set_text(label_latency, buf);
 
         if (label_note) {
-            if (est.subopt_mc_noclick) {
+            if (sum.subopt_mc_noclick) {
                 lv_label_set_text(label_note,
-                                  "#FF8800 Tip: Enable Click MAP before MC Temporal so Rice clicks do not smear into temporal state.#");
+                                  "#FF8800 Tip: Enable Click MAP with MC Temporal so clicks do not smear into temporal state.#");
             } else {
                 lv_label_set_text(label_note,
-                                  "Race = 0 ms live (Tier 1) + full Tier 2 DVR. Pretty = full Tier 1 + Tier 2 live display. Editing any module switches to Custom.");
+                                  "Stock = off. Race = format guard + chroma/contrast roll-off. Pretty = Race + T2 on DVR "
+                                  "recordings (live view unchanged; heavy modules are shed if the CPU falls behind). "
+                                  "(exp) = unverified registers. Editing any module switches to Custom.");
             }
         }
     }
@@ -218,7 +218,7 @@ static lv_obj_t *page_analog_create(lv_obj_t *parent, panel_arr_t *arr) {
                                   _lang("Stock"), _lang("Race"), _lang("Pretty"), _lang("Custom"),
                                   ROW_PRESET, 34, 80, f14);
 
-    create_label_item_compact(cont, _lang("Pred. Latency"), 1, ROW_LATENCY, 1, 34,
+    create_label_item_compact(cont, _lang("Latency"), 1, ROW_LATENCY, 1, 34,
                               LV_TEXT_ALIGN_LEFT, LV_GRID_ALIGN_START, f14);
     label_latency = create_label_item_compact(cont, "", 2, ROW_LATENCY, 4, 34,
                                               LV_TEXT_ALIGN_LEFT, LV_GRID_ALIGN_START, f14);
@@ -236,16 +236,16 @@ static lv_obj_t *page_analog_create(lv_obj_t *parent, panel_arr_t *arr) {
     create_btn_group_item_compact(&btn_t1_discrete_fsm, cont, 2, "T1 Sync/AGC FSM (exp)",
                                   _lang("On"), _lang("Off"), "", "", ROW_T1_DISCRETE_FSM, 34, 80, f14);
 
-    /* Tier 2 (V536 NV21 software modules on live view) */
-    create_btn_group_item_compact(&btn_t2_agc_norm, cont, 2, "T2 AGC Norm",
+    /* Tier 2 (V536 NV21 software modules, DVR recordings only) */
+    create_btn_group_item_compact(&btn_t2_agc_norm, cont, 2, "DVR AGC Norm",
                                   _lang("On"), _lang("Off"), "", "", ROW_T2_AGC_NORM, 34, 80, f14);
-    create_btn_group_item_compact(&btn_t2_line_slip, cont, 2, "T2 Line Slip Fix",
+    create_btn_group_item_compact(&btn_t2_line_slip, cont, 2, "DVR Line Slip Fix",
                                   _lang("On"), _lang("Off"), "", "", ROW_T2_LINE_SLIP, 34, 80, f14);
-    create_btn_group_item_compact(&btn_t2_click_map, cont, 2, "T2 Click MAP",
+    create_btn_group_item_compact(&btn_t2_click_map, cont, 2, "DVR Click MAP",
                                   _lang("On"), _lang("Off"), "", "", ROW_T2_CLICK_MAP, 34, 80, f14);
-    create_btn_group_item_compact(&btn_t2_mc_temporal, cont, 2, "T2 MC Temporal",
+    create_btn_group_item_compact(&btn_t2_mc_temporal, cont, 2, "DVR MC Temporal",
                                   _lang("On"), _lang("Off"), "", "", ROW_T2_MC_TEMPORAL, 34, 80, f14);
-    create_btn_group_item_compact(&btn_t2_chroma_map, cont, 2, "T2 Chroma MAP",
+    create_btn_group_item_compact(&btn_t2_chroma_map, cont, 2, "DVR Chroma MAP",
                                   _lang("On"), _lang("Off"), "", "", ROW_T2_CHROMA_MAP, 34, 80, f14);
 
     snprintf(buf, sizeof(buf), "< %s", _lang("Back"));
