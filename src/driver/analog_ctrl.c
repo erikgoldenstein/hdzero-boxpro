@@ -104,21 +104,14 @@ static void publish_ipc_locked(bool analog_active) {
     st.vloss = ((g_t1_ctrl.last_tp_status & 0x80u) != 0) ? 1 : 0;
     st.hlock_ok = (((g_t1_ctrl.last_tp_status & 0x60u) == 0x60u) && !st.vloss) ? 1 : 0;
 
-    /* In Race and Pretty presets, DVR always runs Full Tier 2 (0 ms live latency cost);
-     * in Custom preset, DVR mirrors the user's exact per-module toggles for A/B testing. */
-    if (g_setting.analog.preset == SETTING_ANALOG_PRESET_CUSTOM) {
-        st.t2_agc_norm = g_setting.analog.t2_agc_norm ? 1 : 0;
-        st.t2_line_slip = g_setting.analog.t2_line_slip ? 1 : 0;
-        st.t2_click_map = g_setting.analog.t2_click_map ? 1 : 0;
-        st.t2_mc_temporal = g_setting.analog.t2_mc_temporal ? 1 : 0;
-        st.t2_chroma_map = g_setting.analog.t2_chroma_map ? 1 : 0;
-    } else {
-        st.t2_agc_norm = 1;
-        st.t2_line_slip = 1;
-        st.t2_click_map = 1;
-        st.t2_mc_temporal = 1;
-        st.t2_chroma_map = 1;
-    }
+    /* DVR runs exactly the Tier 2 modules the user enabled (presets set these
+     * flags). Any enabled module moves recording off the VI->VENC hardware
+     * tunnel onto the CPU path, so nothing is forced on behind the user. */
+    st.t2_agc_norm = g_setting.analog.t2_agc_norm ? 1 : 0;
+    st.t2_line_slip = g_setting.analog.t2_line_slip ? 1 : 0;
+    st.t2_click_map = g_setting.analog.t2_click_map ? 1 : 0;
+    st.t2_mc_temporal = g_setting.analog.t2_mc_temporal ? 1 : 0;
+    st.t2_chroma_map = g_setting.analog.t2_chroma_map ? 1 : 0;
 
     ap_ipc_write(&st);
 }
