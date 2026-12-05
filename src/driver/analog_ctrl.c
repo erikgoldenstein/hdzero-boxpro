@@ -97,6 +97,7 @@ static void publish_ipc_locked(bool analog_active) {
     memset(&st, 0, sizeof(st));
     st.magic = AP_IPC_MAGIC;
     st.version = AP_IPC_VERSION;
+    st.stamp_us = ap_ipc_now_us();
     st.analog_active = analog_active ? 1 : 0;
     st.is_pal = g_hw_stat.av_pal ? 1 : 0;
     st.cnr_db = g_t1_ctrl.cnr_env_db;

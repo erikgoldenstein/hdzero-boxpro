@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -12,11 +13,15 @@ extern "C" {
 #define AP_IPC_PATH    "/tmp/analog_meta.bin"
 #define AP_IPC_TMPPATH "/tmp/analog_meta.tmp"
 #define AP_IPC_MAGIC   0x41504950u /* "APIP" */
-#define AP_IPC_VERSION 1u
+#define AP_IPC_VERSION 2u
+/* Reject state older than this (e.g. left behind by a crashed HDZGOGGLE).
+ * The publisher refreshes it at ~10 Hz while analog is live. */
+#define AP_IPC_MAX_AGE_US 2000000ull
 
 typedef struct {
     uint32_t magic;
     uint32_t version;
+    uint64_t stamp_us; /* CLOCK_MONOTONIC (system-wide) time of publish */
     uint8_t analog_active; /* 1 when SOURCE_MODE_AV is live */
     uint8_t is_pal;
     uint8_t hlock_ok;
@@ -31,6 +36,12 @@ typedef struct {
     uint8_t t2_chroma_map;
     uint8_t _pad[3];
 } ap_ipc_state_t;
+
+static inline uint64_t ap_ipc_now_us(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000ull + (uint64_t)(ts.tv_nsec / 1000);
+}
 
 static inline int ap_ipc_write(const ap_ipc_state_t *st) {
     if (!st)
@@ -55,6 +66,9 @@ static inline bool ap_ipc_read(ap_ipc_state_t *out) {
     size_t n = fread(&tmp, 1, sizeof(tmp), fp);
     fclose(fp);
     if (n != sizeof(tmp) || tmp.magic != AP_IPC_MAGIC || tmp.version != AP_IPC_VERSION)
+        return false;
+    uint64_t now = ap_ipc_now_us();
+    if (tmp.stamp_us > now || now - tmp.stamp_us > AP_IPC_MAX_AGE_US)
         return false;
     *out = tmp;
     return true;
