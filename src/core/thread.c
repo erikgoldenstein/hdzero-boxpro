@@ -178,7 +178,9 @@ static void *thread_peripheral(void *ptr) {
                 dvr_update_status();
             }
             // detect HDZERO
-            record_vtmg_change = HDZERO_detect();
+            // |= so a format-guard PAL/NTSC switch applied at an earlier
+            // j % 10 tick still reaches check_source_signal() and restarts DVR.
+            record_vtmg_change |= HDZERO_detect();
 
             // detect AV_in/Moudle_bay
             record_vtmg_change |= AV_in_detect();
