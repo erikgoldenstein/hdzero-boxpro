@@ -167,6 +167,41 @@ static void test_suite_2_tier1_control(void) {
     sim_plant_destroy(&plant);
 }
 
+/* Suite 2b: a genuine PAL<->NTSC change on a weak (< format_safe_cnr_db) signal
+ * must still be accepted by the format guard (longer hold), never blocked forever. */
+static void test_suite_2b_weak_signal_format_change(void) {
+    printf("\n=== Suite 2b: Format Guard Accepts Genuine Format Change at Weak CNR ===\n");
+    sim_plant_t plant;
+    sim_plant_init(&plant, 0 /* NTSC */, 0xA5A50002u);
+    ap_reg_bus_t bus = sim_plant_bus(&plant);
+
+    ap_t1_ctrl_t ctrl;
+    ap_t1_init(&ctrl, NULL, 0 /* NTSC */);
+
+    /* 0..2 s NTSC, then the VTX genuinely changes to PAL. CNR 9.5 dB sits below
+     * the 11 dB fast-path gate but above the marginal 8.5 dB bit-flip region. */
+    const uint32_t total_ms = 12000;
+    int32_t switched_at_ms = -1;
+    for (uint32_t ms = 0; ms < total_ms; ms += 5) {
+        plant.is_pal = (ms >= 2000) ? 1 : 0;
+        sim_plant_set_cnr(&plant, 9.5f);
+        uint64_t now_us = (uint64_t)ms * 1000ULL;
+        ap_t1_tick_rssi(&ctrl, &bus, now_us);
+        if (ms % 20 == 0) {
+            if (ap_t1_tick_ctrl(&ctrl, &bus, now_us) == 1 && switched_at_ms < 0)
+                switched_at_ms = (int32_t)ms;
+        }
+    }
+    printf("  Genuine NTSC->PAL at 2000 ms (9.5 dB CNR) accepted at: %d ms (switches=%u)\n",
+           switched_at_ms, ctrl.format_switches);
+    /* ~5% bit flips each retract 4x, so net evidence rate is ~0.75: allow 1.4x hold */
+    check_cond("Format guard accepts genuine weak-signal format change within 1.4x weak hold",
+               switched_at_ms >= 2000 &&
+                   switched_at_ms <= 2000 + (int32_t)(ctrl.cfg.format_weak_hold_ms * 14 / 10) &&
+                   ctrl.current_is_pal == 1 && ctrl.format_switches == 1);
+    sim_plant_destroy(&plant);
+}
+
 /* Suite 3: Click Rejection vs. Thin-Wire & OSD Preservation @ 8.5 dB CNR (Full Ablation) */
 static void test_suite_3_click_wire_ablation(const char *dump_dir) {
     printf("\n=== Suite 3: Click Rejection vs. Thin-Wire & OSD Preservation (8.5 dB CNR) ===\n");
@@ -518,6 +553,7 @@ int main(int argc, char **argv) {
     printf("HDZero BoxPro Analog FPV Modular Pipeline Simulator & Verification Suite\n");
     test_suite_1_modular_api();
     test_suite_2_tier1_control();
+    test_suite_2b_weak_signal_format_change();
     test_suite_3_click_wire_ablation(dump_dir);
     test_suite_4_slip_and_agc();
     test_suite_5_smooth_pan();

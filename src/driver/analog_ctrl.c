@@ -192,7 +192,7 @@ int analog_ctrl_tick_ctrl(uint8_t *target_is_pal) {
     uint8_t hw_pal = g_hw_stat.av_pal ? 1 : 0;
     if (g_t1_ctrl.current_is_pal != hw_pal) {
         g_t1_ctrl.current_is_pal = hw_pal;
-        g_t1_ctrl.opposite_fmt_since_us = 0;
+        g_t1_ctrl.fmt_evidence_ms = 0.0f;
     }
 
     uint64_t now = monotonic_us();

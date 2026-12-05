@@ -89,7 +89,8 @@ typedef struct {
 
     /* Format guard parameters */
     float format_safe_cnr_db;   /* 11.0 dB */
-    uint32_t format_hold_ms;    /* 2000 ms sustained opposite-format lock */
+    uint32_t format_hold_ms;    /* 2000 ms net opposite-format lock evidence */
+    uint32_t format_weak_hold_ms; /* 6000 ms evidence when CNR < format_safe_cnr_db */
 } ap_t1_config_t;
 
 typedef struct {
@@ -125,7 +126,7 @@ typedef struct {
 
     /* Format guard state */
     uint8_t current_is_pal;
-    uint64_t opposite_fmt_since_us;
+    float fmt_evidence_ms; /* Net sustained opposite-format lock evidence */
 
     /* Telemetry & verification counters */
     uint32_t i2c_writes;

@@ -100,6 +100,7 @@ void ap_t1_config_default(ap_t1_config_t *cfg) {
 
     cfg->format_safe_cnr_db = 11.0f;
     cfg->format_hold_ms = 2000;
+    cfg->format_weak_hold_ms = 6000;
 }
 
 void ap_t1_init(ap_t1_ctrl_t *ctrl, const ap_t1_config_t *cfg, uint8_t initial_is_pal) {
@@ -142,7 +143,7 @@ void ap_t1_reset(ap_t1_ctrl_t *ctrl, uint8_t initial_is_pal) {
     ctrl->shadow_valid = false;
 
     ctrl->current_is_pal = initial_is_pal ? 1 : 0;
-    ctrl->opposite_fmt_since_us = 0;
+    ctrl->fmt_evidence_ms = 0.0f;
 
     ctrl->i2c_writes = 0;
     ctrl->fsm_transitions = 0;
@@ -362,24 +363,38 @@ int ap_t1_tick_ctrl(ap_t1_ctrl_t *ctrl, const ap_reg_bus_t *bus, uint64_t now_us
 
     /* 3. Safe PAL<->NTSC format guard (eliminates 600ms LCD blackouts on noisy bit flips) */
     if (ctrl->cfg.enable_format_guard && !ctrl->cfg.manual_format_lock) {
-        /* Exact bitmask from hardware.c:837: (rdat & 0xC9) == (av_pal ? 0x48 : 0x49) */
+        /* Exact bitmask from hardware.c AV_in_detect(): (rdat & 0xC9) == (av_pal ? 0x48 : 0x49) */
         uint8_t opposite_expected = ctrl->current_is_pal ? 0x49u : 0x48u;
-        bool clean_opposite = ((status & 0xC9u) == opposite_expected) &&
-                              !vloss && vh_lock &&
-                              (ctrl->cnr_env_db >= ctrl->cfg.format_safe_cnr_db) &&
-                              (ctrl->lock_integrity >= 0.95f);
+        uint8_t current_expected = ctrl->current_is_pal ? 0x48u : 0x49u;
+        bool locked = !vloss && vh_lock && (ctrl->lock_integrity >= 0.90f);
+        bool saw_opposite = locked && ((status & 0xC9u) == opposite_expected);
+        bool saw_current = locked && ((status & 0xC9u) == current_expected);
 
-        if (clean_opposite) {
-            if (ctrl->opposite_fmt_since_us == 0) {
-                ctrl->opposite_fmt_since_us = now_us;
-            } else if (now_us - ctrl->opposite_fmt_since_us >= (uint64_t)ctrl->cfg.format_hold_ms * 1000ULL) {
-                ctrl->current_is_pal = ctrl->current_is_pal ? 0 : 1;
-                ctrl->opposite_fmt_since_us = 0;
-                ctrl->format_switches++;
-                return 1;
-            }
+        /* Leaky evidence accumulator (ms of net opposite-format lock). A
+         * genuine change must never be blocked forever: on a weak signal (or
+         * if the GPADC->CNR mapping reads low) a longer hold is required, but
+         * isolated bit flips no longer reset the whole hold. Each clean sample
+         * of the current format retracts 4x its weight, so noise that flips
+         * the NTSC bit on a minority of samples can never accumulate. */
+        uint32_t hold_ms = (ctrl->cnr_env_db >= ctrl->cfg.format_safe_cnr_db)
+                               ? ctrl->cfg.format_hold_ms
+                               : ctrl->cfg.format_weak_hold_ms;
+
+        if (saw_opposite) {
+            ctrl->fmt_evidence_ms += dt_ms;
+        } else if (saw_current) {
+            ctrl->fmt_evidence_ms -= 4.0f * dt_ms;
         } else {
-            ctrl->opposite_fmt_since_us = 0;
+            ctrl->fmt_evidence_ms -= 0.25f * dt_ms; /* unlocked / ambiguous: slow decay */
+        }
+        if (ctrl->fmt_evidence_ms < 0.0f)
+            ctrl->fmt_evidence_ms = 0.0f;
+
+        if (ctrl->fmt_evidence_ms >= (float)hold_ms) {
+            ctrl->current_is_pal = ctrl->current_is_pal ? 0 : 1;
+            ctrl->fmt_evidence_ms = 0.0f;
+            ctrl->format_switches++;
+            return 1;
         }
     }
 
