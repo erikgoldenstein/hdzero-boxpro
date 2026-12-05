@@ -109,6 +109,8 @@ static void *thread_deferred_hw_init(void *arg) {
     head_alarm_init();
 
     IT66021_ensure_init();
+    // HDMI-in boot already initialised IT66121 in start_running(), before
+    // entering HDMI in (upstream order); don't re-touch it mid-HDMI-in here.
     if (g_source_info.source != SOURCE_HDMI_IN) {
         IT66121_ensure_init();
         hardware_sync_hdmi_out_phase();
@@ -151,6 +153,9 @@ void start_running(void) {
             g_source_info.source = SOURCE_AV_IN;
         } else { // HDMI in
             IT66021_ensure_init();
+            // Upstream initialised HDMI out (IT66121) before entering HDMI in;
+            // the deferred init thread skips it for this source, so do it here.
+            IT66121_ensure_init();
             sleep(2);
             app_switch_to_hdmi_in();
             g_source_info.source = SOURCE_HDMI_IN;
