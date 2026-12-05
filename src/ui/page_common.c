@@ -404,7 +404,7 @@ static void create_btn_with_arrow_compact(lv_obj_t *parent, btn_with_arr_t *btn_
 }
 
 void create_btn_group_item_compact(btn_group_t *btn_group, lv_obj_t *parent, int count, const char *name, const char *name0, const char *name1, const char *name2, const char *name3, int row, int height, int arrow_scale_percent, const lv_font_t *font) {
-    if (count > 3)
+    if (count > 4)
         return;
     btn_group->valid = count;
     btn_group->current = 0;
@@ -426,6 +426,10 @@ void create_btn_group_item_compact(btn_group_t *btn_group, lv_obj_t *parent, int
 
     if (count >= 3) {
         create_btn_with_arrow_compact(parent, &btn_group->btn_a[2], name2, row, 4, height, arrow_scale_percent, font);
+    }
+
+    if (count >= 4) {
+        create_btn_with_arrow_compact(parent, &btn_group->btn_a[3], name3, row, 5, height, arrow_scale_percent, font);
     }
 
     btn_group_set_sel(btn_group, 0);

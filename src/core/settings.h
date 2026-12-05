@@ -254,7 +254,8 @@ typedef struct {
 typedef enum {
     SETTING_ANALOG_PRESET_RACE = 0,
     SETTING_ANALOG_PRESET_PRETTY = 1,
-    SETTING_ANALOG_PRESET_CUSTOM = 2
+    SETTING_ANALOG_PRESET_CUSTOM = 2,
+    SETTING_ANALOG_PRESET_STOCK = 3 /* All analog_pipe features off (stock firmware behaviour) */
 } setting_analog_preset_t;
 
 typedef struct {

@@ -259,9 +259,15 @@ int ap_t1_tick_ctrl(ap_t1_ctrl_t *ctrl, const ap_reg_bus_t *bus, uint64_t now_us
 
         bool wrote_any = false;
 
-        if (ctrl->cfg.enable_chroma_rolloff) {
+        /* A disabled feature slews its register back to nominal instead of being
+         * skipped, so turning a feature off mid-fade never leaves the receiver
+         * stuck at a degraded value. With every feature off and the shadows at
+         * nominal, no register is ever written. */
+        {
             float sat_q = smoothstep((q - 0.15f) / 0.65f);
-            uint8_t tgt_sat = (uint8_t)lroundf((float)ctrl->cfg.nominal_sat * sat_q);
+            uint8_t tgt_sat = ctrl->cfg.enable_chroma_rolloff
+                                  ? (uint8_t)lroundf((float)ctrl->cfg.nominal_sat * sat_q)
+                                  : ctrl->cfg.nominal_sat;
             uint8_t next_sat = slew_step(ctrl->cur_sat, tgt_sat, ctrl->cfg.reg_deadband, ctrl->cfg.reg_slew_max);
             if (next_sat != ctrl->cur_sat) {
                 int rc = ctrl->cfg.use_fpga_sat_fallback
@@ -274,9 +280,11 @@ int ap_t1_tick_ctrl(ap_t1_ctrl_t *ctrl, const ap_reg_bus_t *bus, uint64_t now_us
             }
         }
 
-        if (ctrl->cfg.enable_peaking_coring) {
-            uint8_t tgt_peak = (uint8_t)lroundf((float)ctrl->cfg.min_peaking +
-                                                (float)(ctrl->cfg.nominal_peaking - ctrl->cfg.min_peaking) * sq);
+        {
+            bool en = ctrl->cfg.enable_peaking_coring;
+            uint8_t tgt_peak = en ? (uint8_t)lroundf((float)ctrl->cfg.min_peaking +
+                                                     (float)(ctrl->cfg.nominal_peaking - ctrl->cfg.min_peaking) * sq)
+                                  : ctrl->cfg.nominal_peaking;
             uint8_t next_peak = slew_step(ctrl->cur_peaking, tgt_peak, ctrl->cfg.reg_deadband, ctrl->cfg.reg_slew_max);
             if (next_peak != ctrl->cur_peaking) {
                 if (safe_write_tp2825(ctrl, bus, AP_TP2825_REG_PEAKING, next_peak) == 0) {
@@ -285,7 +293,7 @@ int ap_t1_tick_ctrl(ap_t1_ctrl_t *ctrl, const ap_reg_bus_t *bus, uint64_t now_us
                 }
             }
 
-            uint8_t tgt_cor = (uint8_t)lroundf((float)ctrl->cfg.max_coring * (1.0f - sq));
+            uint8_t tgt_cor = en ? (uint8_t)lroundf((float)ctrl->cfg.max_coring * (1.0f - sq)) : 0x00;
             uint8_t next_cor = slew_step(ctrl->cur_coring, tgt_cor, 1, 2);
             if (next_cor != ctrl->cur_coring) {
                 if (safe_write_tp2825(ctrl, bus, AP_TP2825_REG_CORING, next_cor) == 0) {
@@ -295,9 +303,9 @@ int ap_t1_tick_ctrl(ap_t1_ctrl_t *ctrl, const ap_reg_bus_t *bus, uint64_t now_us
             }
         }
 
-        if (ctrl->cfg.enable_contrast_headroom) {
+        {
             /* Gentle 12% contrast pullback at lowest CNR to prevent click/sync ADC clipping */
-            float c_scale = 0.88f + 0.12f * sq;
+            float c_scale = ctrl->cfg.enable_contrast_headroom ? (0.88f + 0.12f * sq) : 1.0f;
             uint8_t tgt_con = (uint8_t)lroundf((float)ctrl->cfg.nominal_contrast * c_scale);
             uint8_t next_con = slew_step(ctrl->cur_contrast, tgt_con, ctrl->cfg.reg_deadband, 3);
             if (next_con != ctrl->cur_contrast) {
@@ -314,7 +322,12 @@ int ap_t1_tick_ctrl(ap_t1_ctrl_t *ctrl, const ap_reg_bus_t *bus, uint64_t now_us
     }
 
     /* 2. Closed-loop hysteretic FSM with dwell-time stability guarantee */
-    if (ctrl->cfg.enable_discrete_fsm) {
+    if (!ctrl->cfg.enable_discrete_fsm) {
+        /* Disabled: return clamp/AGC and H-PLL/comb registers to nominal */
+        if (ctrl->state != AP_T1_LOCKED_HIGH)
+            apply_discrete_state(ctrl, bus, AP_T1_LOCKED_HIGH, now_us);
+        ctrl->survival_locked_out = false;
+    } else {
         uint64_t dwell_us = (now_us >= ctrl->state_enter_us) ? (now_us - ctrl->state_enter_us) : 0;
 
         /* Monotone safety fallback check for SURVIVAL_COAST */

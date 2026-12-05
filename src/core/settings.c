@@ -51,12 +51,14 @@ const setting_t g_setting_defaults = {
         .naming = SETTING_NAMING_CONTIGUOUS,
     },
     .analog = {
-        .preset = SETTING_ANALOG_PRESET_RACE,
-        .t1_format_guard = true,
-        .t1_chroma_rolloff = true,
-        .t1_peaking_coring = true,
-        .t1_contrast_headroom = true,
-        .t1_discrete_fsm = true,
+        // Stock: no Tier 1 register writes and no Tier 2 DVR processing until
+        // the features are bench-verified on hardware.
+        .preset = SETTING_ANALOG_PRESET_STOCK,
+        .t1_format_guard = false,
+        .t1_chroma_rolloff = false,
+        .t1_peaking_coring = false,
+        .t1_contrast_headroom = false,
+        .t1_discrete_fsm = false,
         .t2_agc_norm = false,
         .t2_line_slip = false,
         .t2_click_map = false,

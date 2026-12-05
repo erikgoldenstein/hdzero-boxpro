@@ -47,7 +47,9 @@ static btn_group_t btn_t2_chroma_map;
 static lv_obj_t *label_latency = NULL;
 static lv_obj_t *label_note = NULL;
 
-static lv_coord_t col_dsc[] = {70, 190, 115, 115, 115, 80, LV_GRID_TEMPLATE_LAST};
+static int preset_to_ui(setting_analog_preset_t preset);
+
+static lv_coord_t col_dsc[] = {70, 190, 115, 115, 115, 115, LV_GRID_TEMPLATE_LAST};
 static lv_coord_t row_dsc[] = {34, 34, 34, 34, 34, 34, 34, 34, 34, 34, 34, 34, 34, 46, LV_GRID_TEMPLATE_LAST};
 
 void page_analog_get_selection(ap_module_selection_t *out) {
@@ -81,7 +83,7 @@ static void save_all_analog_settings(void) {
 }
 
 static void sync_ui_from_settings(void) {
-    btn_group_set_sel(&btn_preset, (int)g_setting.analog.preset);
+    btn_group_set_sel(&btn_preset, preset_to_ui(g_setting.analog.preset));
 
     btn_group_set_sel(&btn_t1_format_guard, g_setting.analog.t1_format_guard ? 0 : 1);
     btn_group_set_sel(&btn_t1_chroma_rolloff, g_setting.analog.t1_chroma_rolloff ? 0 : 1);
@@ -126,32 +128,56 @@ static void sync_ui_from_settings(void) {
     }
 }
 
+/* Preset button order on screen: Stock, Race, Pretty, Custom. The enum keeps
+ * its stored values (STOCK was appended) so existing setting.ini files load. */
+static const setting_analog_preset_t preset_by_ui[] = {
+    SETTING_ANALOG_PRESET_STOCK,
+    SETTING_ANALOG_PRESET_RACE,
+    SETTING_ANALOG_PRESET_PRETTY,
+    SETTING_ANALOG_PRESET_CUSTOM,
+};
+
+static int preset_to_ui(setting_analog_preset_t preset) {
+    for (int i = 0; i < (int)(sizeof(preset_by_ui) / sizeof(preset_by_ui[0])); i++) {
+        if (preset_by_ui[i] == preset)
+            return i;
+    }
+    return 0;
+}
+
+static void set_t1(bool guard, bool chroma, bool contrast, bool peaking, bool fsm) {
+    g_setting.analog.t1_format_guard = guard;
+    g_setting.analog.t1_chroma_rolloff = chroma;
+    g_setting.analog.t1_contrast_headroom = contrast;
+    g_setting.analog.t1_peaking_coring = peaking;
+    g_setting.analog.t1_discrete_fsm = fsm;
+}
+
+static void set_t2(bool on) {
+    g_setting.analog.t2_agc_norm = on;
+    g_setting.analog.t2_line_slip = on;
+    g_setting.analog.t2_click_map = on;
+    g_setting.analog.t2_mc_temporal = on;
+    g_setting.analog.t2_chroma_map = on;
+}
+
 static void apply_preset(setting_analog_preset_t preset) {
     g_setting.analog.preset = preset;
-    if (preset == SETTING_ANALOG_PRESET_RACE) {
-        /* Option 1 (P2): 0 ms live FPGA pass-through with full Tier 1 control */
-        g_setting.analog.t1_format_guard = true;
-        g_setting.analog.t1_chroma_rolloff = true;
-        g_setting.analog.t1_peaking_coring = true;
-        g_setting.analog.t1_contrast_headroom = true;
-        g_setting.analog.t1_discrete_fsm = true;
-        g_setting.analog.t2_agc_norm = false;
-        g_setting.analog.t2_line_slip = false;
-        g_setting.analog.t2_click_map = false;
-        g_setting.analog.t2_mc_temporal = false;
-        g_setting.analog.t2_chroma_map = false;
+    if (preset == SETTING_ANALOG_PRESET_STOCK) {
+        /* Stock firmware behaviour: no Tier 1 register writes, no Tier 2 DVR work */
+        set_t1(false, false, false, false, false);
+        set_t2(false);
+    } else if (preset == SETTING_ANALOG_PRESET_RACE) {
+        /* Tier 1 limited to known registers (FPGA 0x87 saturation, TP2825 0x11
+         * contrast) plus the format guard. Peaking/coring (TP2825 0x14/0x15)
+         * and the sync/AGC FSM (TP2825 0x05/0x28) are unverified register
+         * guesses and stay Custom-only experiments. */
+        set_t1(true, true, true, false, false);
+        set_t2(false);
     } else if (preset == SETTING_ANALOG_PRESET_PRETTY) {
-        /* Option 2 (P4): Full Tier 1 + Full Tier 2 Bayesian live display */
-        g_setting.analog.t1_format_guard = true;
-        g_setting.analog.t1_chroma_rolloff = true;
-        g_setting.analog.t1_peaking_coring = true;
-        g_setting.analog.t1_contrast_headroom = true;
-        g_setting.analog.t1_discrete_fsm = true;
-        g_setting.analog.t2_agc_norm = true;
-        g_setting.analog.t2_line_slip = true;
-        g_setting.analog.t2_click_map = true;
-        g_setting.analog.t2_mc_temporal = true;
-        g_setting.analog.t2_chroma_map = true;
+        /* Race + Tier 2 post-processing on DVR recordings (live view unchanged) */
+        set_t1(true, true, true, false, false);
+        set_t2(true);
     }
     save_all_analog_settings();
     analog_ctrl_sync_settings();
@@ -188,8 +214,8 @@ static lv_obj_t *page_analog_create(lv_obj_t *parent, panel_arr_t *arr) {
     lv_obj_clear_flag(arr->panel[ROW_LATENCY], FLAG_SELECTABLE);
 
     const lv_font_t *f14 = &lv_font_montserrat_14;
-    create_btn_group_item_compact(&btn_preset, cont, 3, _lang("Preset"),
-                                  _lang("Race"), _lang("Pretty"), _lang("Custom"), "",
+    create_btn_group_item_compact(&btn_preset, cont, 4, _lang("Preset"),
+                                  _lang("Stock"), _lang("Race"), _lang("Pretty"), _lang("Custom"),
                                   ROW_PRESET, 34, 80, f14);
 
     create_label_item_compact(cont, _lang("Pred. Latency"), 1, ROW_LATENCY, 1, 34,
@@ -203,11 +229,11 @@ static lv_obj_t *page_analog_create(lv_obj_t *parent, panel_arr_t *arr) {
                                   _lang("On"), _lang("Off"), "", "", ROW_T1_FORMAT_GUARD, 34, 80, f14);
     create_btn_group_item_compact(&btn_t1_chroma_rolloff, cont, 2, "T1 Chroma Roll-Off",
                                   _lang("On"), _lang("Off"), "", "", ROW_T1_CHROMA_ROLLOFF, 34, 80, f14);
-    create_btn_group_item_compact(&btn_t1_peaking_coring, cont, 2, "T1 Peaking/Coring",
+    create_btn_group_item_compact(&btn_t1_peaking_coring, cont, 2, "T1 Peak/Coring (exp)",
                                   _lang("On"), _lang("Off"), "", "", ROW_T1_PEAKING_CORING, 34, 80, f14);
     create_btn_group_item_compact(&btn_t1_contrast_headroom, cont, 2, "T1 Contrast Headrm",
                                   _lang("On"), _lang("Off"), "", "", ROW_T1_CONTRAST_HEADROOM, 34, 80, f14);
-    create_btn_group_item_compact(&btn_t1_discrete_fsm, cont, 2, "T1 Sync/AGC FSM",
+    create_btn_group_item_compact(&btn_t1_discrete_fsm, cont, 2, "T1 Sync/AGC FSM (exp)",
                                   _lang("On"), _lang("Off"), "", "", ROW_T1_DISCRETE_FSM, 34, 80, f14);
 
     /* Tier 2 (V536 NV21 software modules on live view) */
@@ -262,7 +288,7 @@ static void page_analog_on_click(uint8_t key, int sel) {
     switch (sel) {
     case ROW_PRESET:
         btn_group_toggle_sel(&btn_preset);
-        apply_preset((setting_analog_preset_t)btn_group_get_sel(&btn_preset));
+        apply_preset(preset_by_ui[btn_group_get_sel(&btn_preset)]);
         break;
     case ROW_T1_FORMAT_GUARD:
         toggle_custom_bool(&btn_t1_format_guard, &g_setting.analog.t1_format_guard, "t1_format_guard");

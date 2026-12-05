@@ -202,6 +202,61 @@ static void test_suite_2b_weak_signal_format_change(void) {
     sim_plant_destroy(&plant);
 }
 
+/* Suite 2c: Stock preset (all Tier 1 off) must never touch registers, and
+ * disabling features mid-fade must slew every register back to nominal. */
+static void test_suite_2c_disable_restores_nominal(void) {
+    printf("\n=== Suite 2c: Disabled Tier 1 Features Write Nothing / Restore Nominal ===\n");
+    sim_plant_t plant;
+    sim_plant_init(&plant, 0, 0xA5A50003u);
+    ap_reg_bus_t bus = sim_plant_bus(&plant);
+
+    ap_t1_config_t cfg;
+    ap_t1_config_default(&cfg);
+    cfg.enable_chroma_rolloff = cfg.enable_peaking_coring = false;
+    cfg.enable_contrast_headroom = cfg.enable_discrete_fsm = false;
+    cfg.enable_format_guard = false;
+    ap_t1_ctrl_t ctrl;
+    ap_t1_init(&ctrl, &cfg, 0);
+
+    /* 0..5 s: all off through a deep fade -> no writes expected */
+    for (uint32_t ms = 0; ms < 5000; ms += 5) {
+        sim_plant_set_cnr(&plant, (ms % 2000) < 1000 ? 3.0f : 16.0f);
+        ap_t1_tick_rssi(&ctrl, &bus, (uint64_t)ms * 1000ULL);
+        if (ms % 20 == 0)
+            ap_t1_tick_ctrl(&ctrl, &bus, (uint64_t)ms * 1000ULL);
+    }
+    uint32_t writes_all_off = ctrl.i2c_writes;
+
+    /* 5..8 s: enable everything in a sustained fade, then disable at 8 s */
+    ctrl.cfg.enable_chroma_rolloff = ctrl.cfg.enable_peaking_coring = true;
+    ctrl.cfg.enable_contrast_headroom = ctrl.cfg.enable_discrete_fsm = true;
+    bool degraded_seen = false;
+    for (uint32_t ms = 5000; ms < 12000; ms += 5) {
+        if (ms == 8000) {
+            ctrl.cfg.enable_chroma_rolloff = ctrl.cfg.enable_peaking_coring = false;
+            ctrl.cfg.enable_contrast_headroom = ctrl.cfg.enable_discrete_fsm = false;
+        }
+        sim_plant_set_cnr(&plant, 4.0f);
+        ap_t1_tick_rssi(&ctrl, &bus, (uint64_t)ms * 1000ULL);
+        if (ms % 20 == 0)
+            ap_t1_tick_ctrl(&ctrl, &bus, (uint64_t)ms * 1000ULL);
+        if (ms == 7995)
+            degraded_seen = ctrl.cur_sat < ctrl.cfg.nominal_sat && ctrl.state != AP_T1_LOCKED_HIGH;
+    }
+    printf("  Writes with all features off: %u; after disable: sat=%u/%u con=0x%02x peak=0x%02x cor=0x%02x state=%d\n",
+           writes_all_off, ctrl.cur_sat, ctrl.cfg.nominal_sat, ctrl.cur_contrast, ctrl.cur_peaking,
+           ctrl.cur_coring, (int)ctrl.state);
+    check_cond("All Tier 1 features off -> 0 register writes through deep fades", writes_all_off == 0);
+    check_cond("Disabling features mid-fade restores nominal sat/contrast/peaking/coring/FSM",
+               degraded_seen && ctrl.cur_sat == ctrl.cfg.nominal_sat &&
+                   ctrl.cur_contrast == ctrl.cfg.nominal_contrast &&
+                   ctrl.cur_peaking == ctrl.cfg.nominal_peaking && ctrl.cur_coring == 0 &&
+                   ctrl.state == AP_T1_LOCKED_HIGH &&
+                   plant.tp2825_regs[AP_TP2825_REG_HPLL_COMB] == 0x00 &&
+                   plant.tp2825_regs[AP_TP2825_REG_CLAMP_AGC] == 0x77);
+    sim_plant_destroy(&plant);
+}
+
 /* Suite 3: Click Rejection vs. Thin-Wire & OSD Preservation @ 8.5 dB CNR (Full Ablation) */
 static void test_suite_3_click_wire_ablation(const char *dump_dir) {
     printf("\n=== Suite 3: Click Rejection vs. Thin-Wire & OSD Preservation (8.5 dB CNR) ===\n");
@@ -554,6 +609,7 @@ int main(int argc, char **argv) {
     test_suite_1_modular_api();
     test_suite_2_tier1_control();
     test_suite_2b_weak_signal_format_change();
+    test_suite_2c_disable_restores_nominal();
     test_suite_3_click_wire_ablation(dump_dir);
     test_suite_4_slip_and_agc();
     test_suite_5_smooth_pan();
