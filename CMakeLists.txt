@@ -65,6 +65,7 @@ endif()
 
 
 # main application
+file(GLOB SRC_FILES_ANALOG_PIPE "src/analog_pipe/*.c" "src/analog_pipe/*.h")
 file(GLOB SRC_FILES_CORE   "src/core/*.c" "src/core/*.h")
 file(GLOB SRC_FILES_DRIVER "src/driver/*.c" "src/driver/*.h")
 file(GLOB SRC_FILES_FONTS  "src/fonts/*.c" "src/fonts/*.h")
@@ -77,6 +78,7 @@ file(GLOB SRC_FILES_EMULATOR "src/emulator/*.c" "src/emulator/*.h")
 file(GLOB SRC_FILES_LANG "src/lang/*.c" "src/lang/*.h")
 
 set(SRC_FILES
+	${SRC_FILES_ANALOG_PIPE}
 	${SRC_FILES_CORE}
 	${SRC_FILES_DRIVER}
 	${SRC_FILES_FONTS}
@@ -123,8 +125,10 @@ if(NOT EMULATOR_BUILD)
 
 	add_executable(record
 		${SRC_FILES_RECORD}
+		${SRC_FILES_ANALOG_PIPE}
 	)
 	target_include_directories(record PRIVATE 
+		src/
 		src/record
 
 		lib/linux/include
@@ -186,4 +190,16 @@ if(NOT EMULATOR_BUILD)
 	add_custom_target(${PROJECT_NAME}-OTA ALL
 		DEPENDS ${PROJECT_SOURCE_DIR}/out/${PROJECT_NAME}
 	)
+else()
+	# Standalone host simulation & verification harness for analog_pipe modules
+	file(GLOB SRC_FILES_SIM "sim/*.c" "sim/*.h")
+	add_executable(analog_sim
+		${SRC_FILES_SIM}
+		${SRC_FILES_ANALOG_PIPE}
+	)
+	target_include_directories(analog_sim PRIVATE
+		src/
+		sim/
+	)
+	target_link_libraries(analog_sim PRIVATE m)
 endif()
