@@ -205,6 +205,7 @@ typedef struct Vi2Venc
     pthread_t   threadId;
     pthread_t   analogThreadId;
     bool        analogPipeActive;
+    bool        analogPipeAllowed; // only the SD recording instance may use the CPU pipeline
     VENC_CHN    veChn;
     bool        bExit;
     VencParams_t veParams;

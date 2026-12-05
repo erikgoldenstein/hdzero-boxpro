@@ -211,6 +211,7 @@ Vi2Venc_t* vi2venc_initSys(CB_onFrame onFrame, void* context)
     vv->contextOfOnFrame = context;
     vv->bExit = false;
     vv->viDev = MM_INVALID_DEV;
+    vv->analogPipeAllowed = true;
     vv->viChn = MM_INVALID_CHN;
     vv->veChn = MM_INVALID_CHN;
     vv->ispDev = MM_INVALID_DEV;
@@ -816,7 +817,10 @@ ERRORTYPE vi2venc_prepare(Vi2Venc_t* vv, ViParams_t* viParams, VencParams_t* veP
     if ((vv->viDev >= 0 && vv->viChn >= 0) && vv->veChn >= 0)
     {
         ap_ipc_state_t ipc;
-        bool use_analog_pipe = ap_ipc_read(&ipc) && ipc.analog_active &&
+        // Only the SD recording instance; the RTSP live stream (vi2live_initSys)
+        // stays on the hardware tunnel so streaming latency is unaffected.
+        bool use_analog_pipe = vv->analogPipeAllowed &&
+                               ap_ipc_read(&ipc) && ipc.analog_active &&
                                (ipc.t2_agc_norm || ipc.t2_line_slip || ipc.t2_click_map ||
                                 ipc.t2_mc_temporal || ipc.t2_chroma_map);
         vv->analogPipeActive = use_analog_pipe;
