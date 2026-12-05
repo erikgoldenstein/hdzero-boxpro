@@ -905,7 +905,11 @@ static void* vi2venc_analogProc(void *arg)
                 .y_stride = y_stride,
                 .uv_stride = uv_stride,
                 .pts_us = frameInfo.VFrame.mpts,
-                .field_parity = (uint8_t)(frame_idx & 1u),
+                // The FPGA delivers scaled 720p frames and no field-parity flag is
+                // known for them; guessing frame_idx & 1 made mc_temporal apply a
+                // +/-1.25 px bob correction on every frame. Constant parity disables
+                // that until a real hardware parity source is identified.
+                .field_parity = 0,
                 .is_pal = ipc.is_pal,
             };
             ap_frame_meta_t meta;
