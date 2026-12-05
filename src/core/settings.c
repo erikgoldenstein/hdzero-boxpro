@@ -50,6 +50,19 @@ const setting_t g_setting_defaults = {
         .audio_source = SETTING_RECORD_AUDIO_SOURCE_MIC,
         .naming = SETTING_NAMING_CONTIGUOUS,
     },
+    .analog = {
+        .preset = SETTING_ANALOG_PRESET_RACE,
+        .t1_format_guard = true,
+        .t1_chroma_rolloff = true,
+        .t1_peaking_coring = true,
+        .t1_contrast_headroom = true,
+        .t1_discrete_fsm = true,
+        .t2_agc_norm = false,
+        .t2_line_slip = false,
+        .t2_click_map = false,
+        .t2_mc_temporal = false,
+        .t2_chroma_map = false,
+    },
     .image = {
         .oled = 12,
         .brightness = 39,
@@ -511,6 +524,29 @@ static int settings_browse_cb(const char *section, const char *key, const char *
     } else if (strcasecmp(section, "storage") == 0) {
         if (strcasecmp(key, "logging") == 0)
             g_setting.storage.logging = parse_bool_value(value);
+    } else if (strcasecmp(section, "analog") == 0) {
+        if (strcasecmp(key, "preset") == 0 && parse_long_value(value, &v))
+            g_setting.analog.preset = (setting_analog_preset_t)v;
+        else if (strcasecmp(key, "t1_format_guard") == 0)
+            g_setting.analog.t1_format_guard = parse_bool_value(value);
+        else if (strcasecmp(key, "t1_chroma_rolloff") == 0)
+            g_setting.analog.t1_chroma_rolloff = parse_bool_value(value);
+        else if (strcasecmp(key, "t1_peaking_coring") == 0)
+            g_setting.analog.t1_peaking_coring = parse_bool_value(value);
+        else if (strcasecmp(key, "t1_contrast_headroom") == 0)
+            g_setting.analog.t1_contrast_headroom = parse_bool_value(value);
+        else if (strcasecmp(key, "t1_discrete_fsm") == 0)
+            g_setting.analog.t1_discrete_fsm = parse_bool_value(value);
+        else if (strcasecmp(key, "t2_agc_norm") == 0)
+            g_setting.analog.t2_agc_norm = parse_bool_value(value);
+        else if (strcasecmp(key, "t2_line_slip") == 0)
+            g_setting.analog.t2_line_slip = parse_bool_value(value);
+        else if (strcasecmp(key, "t2_click_map") == 0)
+            g_setting.analog.t2_click_map = parse_bool_value(value);
+        else if (strcasecmp(key, "t2_mc_temporal") == 0)
+            g_setting.analog.t2_mc_temporal = parse_bool_value(value);
+        else if (strcasecmp(key, "t2_chroma_map") == 0)
+            g_setting.analog.t2_chroma_map = parse_bool_value(value);
     } else if (strcasecmp(section, "language") == 0) {
         if (strcasecmp(key, "lang") == 0 && parse_long_value(value, &v)) {
             ctx->has_lang = true;

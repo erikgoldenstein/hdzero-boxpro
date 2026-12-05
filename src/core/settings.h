@@ -251,6 +251,28 @@ typedef struct {
     uint8_t analog_channel;
 } setting_sources_t;
 
+typedef enum {
+    SETTING_ANALOG_PRESET_RACE = 0,
+    SETTING_ANALOG_PRESET_PRETTY = 1,
+    SETTING_ANALOG_PRESET_CUSTOM = 2
+} setting_analog_preset_t;
+
+typedef struct {
+    setting_analog_preset_t preset;
+    /* Tier 1 (0 ms live hardware control) */
+    bool t1_format_guard;
+    bool t1_chroma_rolloff;
+    bool t1_peaking_coring;
+    bool t1_contrast_headroom;
+    bool t1_discrete_fsm;
+    /* Tier 2 (V536 NV21 software modules on live view) */
+    bool t2_agc_norm;
+    bool t2_line_slip;
+    bool t2_click_map;
+    bool t2_mc_temporal;
+    bool t2_chroma_map;
+} setting_analog_t;
+
 typedef struct {
     uint16_t roller;
     uint16_t left_click;
@@ -275,6 +297,7 @@ typedef struct {
     setting_autoscan_t autoscan;
     setting_power_t power;
     setting_sources_t source;
+    setting_analog_t analog;
     setting_record_t record;
     setting_image_t image;
     setting_head_tracker_t ht;

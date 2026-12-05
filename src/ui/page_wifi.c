@@ -413,7 +413,9 @@ static int page_wifi_get_current_page_max() {
  */
 static void page_wifi_update_current_page(int which) {
     for (size_t i = 0; i < MAX_PANELS; i++) {
-        lv_obj_add_flag(pp_wifi.p_arr.panel[i], FLAG_SELECTABLE);
+        if (pp_wifi.p_arr.panel[i]) {
+            lv_obj_add_flag(pp_wifi.p_arr.panel[i], FLAG_SELECTABLE);
+        }
     }
 
     // Page 1

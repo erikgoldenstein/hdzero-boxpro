@@ -50,8 +50,11 @@ int create_text(struct menu_obj_s *s, lv_obj_t *parent, bool is_icon, const char
 }
 
 void create_select_item(panel_arr_t *arr, lv_obj_t *parent) {
-    int i;
-    for (i = 0; i < MAX_PANELS; ++i) {
+    int count = (arr->max > 9 && arr->max <= MAX_PANELS) ? arr->max : 9;
+    for (int i = 0; i < MAX_PANELS; ++i) {
+        arr->panel[i] = NULL;
+    }
+    for (int i = 0; i < count; ++i) {
         arr->panel[i] = lv_obj_create(parent);
         lv_obj_clear_flag(arr->panel[i], LV_OBJ_FLAG_SCROLLABLE);
         lv_obj_add_flag(arr->panel[i], LV_OBJ_FLAG_HIDDEN);
@@ -62,12 +65,13 @@ void create_select_item(panel_arr_t *arr, lv_obj_t *parent) {
     }
 }
 void set_select_item(const panel_arr_t *arr, int row) {
-    int i;
-    for (i = 0; i < MAX_PANELS; ++i) {
-        lv_obj_add_flag(arr->panel[i], LV_OBJ_FLAG_HIDDEN);
+    for (int i = 0; i < MAX_PANELS; ++i) {
+        if (arr->panel[i]) {
+            lv_obj_add_flag(arr->panel[i], LV_OBJ_FLAG_HIDDEN);
+        }
     }
 
-    if (row >= 0 && row < MAX_PANELS) {
+    if (row >= 0 && row < MAX_PANELS && arr->panel[row]) {
         lv_obj_clear_flag(arr->panel[row], LV_OBJ_FLAG_HIDDEN);
     }
 }
