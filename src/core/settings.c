@@ -658,13 +658,10 @@ void settings_load(void) {
     fs_printf("/sys/class/gpio/export", "%d", GPIO_IS_PRO);
     sprintf(buf, "/sys/class/gpio/gpio%d/direction", GPIO_IS_PRO);
     fs_printf(buf, "in");
-    // UNCERTAIN / UNTESTED: Original firmware slept 100ms here before reading the
-    // sysfs GPIO value. Sysfs direction switching on sunxi pinctrl is synchronous
-    // in kernel space, so 1ms should be ample for any external pull-up/down to
-    // settle, but this has not been verified on physical BoxPro hardware. If
-    // BoxPro Pro is ever misdetected as Lite (missing WiFi/ELRS tabs), increase
-    // this delay (e.g. back to 10000us or 100000us).
-    usleep(1000);
+    // Keep upstream's 100ms settle time before reading the Pro/Lite strap. A
+    // shorter delay was never verified on hardware, and misdetecting a Pro as
+    // Lite silently removes the WiFi/ELRS pages. Shorten only after measuring.
+    usleep(1000 * 100);
     sprintf(buf, "/sys/class/gpio/gpio%d/value", GPIO_IS_PRO);
     FILE *fp = fopen(buf, "r");
     if (!fp) {
