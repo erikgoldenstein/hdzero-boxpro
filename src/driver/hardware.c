@@ -268,6 +268,14 @@ void pclk_phase_set(video_source_t source) {
     IT66121_set_phase((pclk_phase[source] >> 4) & 3, (pclk_phase[source] >> 7) & 1);
 }
 
+int hardware_trylock(void) {
+    return pthread_mutex_trylock(&hardware_mutex);
+}
+
+void hardware_unlock(void) {
+    pthread_mutex_unlock(&hardware_mutex);
+}
+
 void hardware_sync_hdmi_out_phase() {
     pthread_mutex_lock(&hardware_mutex);
     IT66121_set_phase((pclk_phase[last_pclk_source] >> 4) & 3, (pclk_phase[last_pclk_source] >> 7) & 1);

@@ -185,6 +185,16 @@ void analog_ctrl_tick_rssi(void) {
 int analog_ctrl_tick_ctrl(uint8_t *target_is_pal) {
     if (g_hw_stat.source_mode != SOURCE_MODE_AV)
         return 0;
+    /* Tier 1 writes TP2825/FPGA registers. Hold hardware_mutex (same lock
+     * order as Source_AV -> analog_ctrl_reset) so the writes never interleave
+     * with a source switch, TP2825_init() or AV_Mode_Switch(); skip the tick
+     * rather than stall the peripheral thread if a switch is in progress. */
+    if (hardware_trylock() != 0)
+        return 0;
+    if (g_hw_stat.source_mode != SOURCE_MODE_AV) {
+        hardware_unlock();
+        return 0;
+    }
     pthread_mutex_lock(&g_ac_mutex);
     if (!g_ac_inited) {
         ap_t1_init(&g_t1_ctrl, NULL, (uint8_t)g_hw_stat.av_pal);
@@ -213,6 +223,7 @@ int analog_ctrl_tick_ctrl(uint8_t *target_is_pal) {
         publish_ipc_locked(true);
     }
     pthread_mutex_unlock(&g_ac_mutex);
+    hardware_unlock();
     return fmt_sw;
 }
 

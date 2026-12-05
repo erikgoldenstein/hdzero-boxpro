@@ -109,6 +109,10 @@ int Get_HAN_status();          // ret: 0=error; 1=ok
 void pclk_phase_init();
 void hardware_sync_hdmi_out_phase();
 
+// Non-blocking access to hardware_mutex for background control loops.
+int hardware_trylock(void); // 0 on success
+void hardware_unlock(void);
+
 #ifdef __cplusplus
 }
 #endif
