@@ -8,6 +8,7 @@
 #include "analog_pipe/analog_pipe.h"
 #include "core/common.hh"
 #include "core/settings.h"
+#include "driver/analog_ctrl.h"
 #include "driver/hardware.h"
 #include "lang/language.h"
 #include "page_common.h"
@@ -153,6 +154,7 @@ static void apply_preset(setting_analog_preset_t preset) {
         g_setting.analog.t2_chroma_map = true;
     }
     save_all_analog_settings();
+    analog_ctrl_sync_settings();
     sync_ui_from_settings();
 }
 
@@ -251,6 +253,7 @@ static void toggle_custom_bool(btn_group_t *grp, bool *field, const char *ini_ke
         g_setting.analog.preset = SETTING_ANALOG_PRESET_CUSTOM;
         ini_putl("analog", "preset", (long)g_setting.analog.preset, SETTING_INI);
     }
+    analog_ctrl_sync_settings();
     sync_ui_from_settings();
 }
 

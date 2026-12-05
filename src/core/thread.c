@@ -19,6 +19,7 @@
 #include "core/msp_displayport.h"
 #include "core/osd.h"
 #include "core/settings.h"
+#include "driver/analog_ctrl.h"
 #include "driver/dm5680.h"
 #include "driver/hardware.h"
 #include "driver/it66021.h"
@@ -153,7 +154,17 @@ static void *thread_peripheral(void *ptr) {
     int record_vtmg_change = 0;
     int j = 0, k = 0;
 
+    analog_ctrl_init();
+
     for (;;) {
+        if ((j % 3) == 0) {
+            analog_ctrl_tick_rssi();
+        }
+        if ((j % 10) == 0) {
+            if (analog_ctrl_tick_ctrl() == 1) {
+                record_vtmg_change |= AV_apply_format_switch();
+            }
+        }
         if (j > 50) {
             j = 0;
 

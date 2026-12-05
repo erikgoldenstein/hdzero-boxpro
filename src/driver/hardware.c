@@ -17,6 +17,7 @@
 #include "../core/osd.h"
 #include "../core/settings.h"
 #include "../ui/page_common.h"
+#include "analog_ctrl.h"
 #include "beep.h"
 #include "defines.h"
 #include "dm5680.h"
@@ -536,6 +537,7 @@ void Display_HDZ_t(int mode, int is_43) {
     MFPGA_HDZ_VTMG(mode, is_43);
 
     g_hw_stat.source_mode = SOURCE_MODE_HDZERO;
+    analog_ctrl_publish_ipc(false);
     Display_VO_SWITCH(1);
     LCD_display(1);
     I2C_Write(ADDR_FPGA, 0x8C, 0x01);
@@ -581,6 +583,7 @@ void Display_Pattern(int enable, uint8_t mode, uint8_t speed) {
 
 void Display_UI_init() {
     g_hw_stat.source_mode = SOURCE_MODE_UI;
+    analog_ctrl_publish_ipc(false);
     LCD_display(0);
     I2C_Write(ADDR_FPGA, 0x8C, 0x00);
 
@@ -798,6 +801,7 @@ void Source_AV(uint8_t sel) // 0=rtc6715; 1=AV_in
     g_hw_stat.source_mode = SOURCE_MODE_AV;
     Display_VO_SWITCH(1);
     LCD_display(1);
+    analog_ctrl_reset((uint8_t)g_hw_stat.av_pal);
 
     pthread_mutex_unlock(&hardware_mutex);
 }
@@ -843,7 +847,7 @@ int AV_in_detect() // return = 1: vtmg to V536 changed
             det_cnt++;
         }
 
-        if (det && det_cnt == AV_DET_SWITCH_CNT) {
+        if (!g_setting.analog.t1_format_guard && det && det_cnt == AV_DET_SWITCH_CNT) {
             g_hw_stat.av_pal = g_hw_stat.av_pal ? 0 : 1;
             g_hw_stat.av_valid = 0;
 
@@ -911,9 +915,30 @@ int AV_in_detect() // return = 1: vtmg to V536 changed
     return ret;
 }
 
+int AV_apply_format_switch(void) {
+    pthread_mutex_lock(&hardware_mutex);
+    if (g_hw_stat.source_mode != SOURCE_MODE_AV) {
+        pthread_mutex_unlock(&hardware_mutex);
+        return 0;
+    }
+    g_hw_stat.av_pal = g_hw_stat.av_pal ? 0 : 1;
+    g_hw_stat.av_valid = 0;
+
+    TP2825_Switch_Mode(g_hw_stat.av_pal);
+    AV_Mode_Switch(g_hw_stat.av_pal);
+    I2C_Write(ADDR_FPGA, 0x80, g_hw_stat.av_pal ? 0x10 : 0x00);
+
+    g_setting.source.analog_format = g_hw_stat.av_pal;
+    ini_putl("source", "analog_format", g_setting.source.analog_format, SETTING_INI);
+    LOGI("AV_apply_format_switch (format_guard): av_pal = %d", g_hw_stat.av_pal);
+    pthread_mutex_unlock(&hardware_mutex);
+    return 1;
+}
+
 void Source_HDMI_in() {
     IT66021_ensure_init();
     pthread_mutex_lock(&hardware_mutex);
+    analog_ctrl_publish_ipc(false);
     LCD_display(0);
     I2C_Write(ADDR_FPGA, 0x8C, 0x00);
 

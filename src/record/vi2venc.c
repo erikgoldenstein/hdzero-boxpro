@@ -27,6 +27,9 @@
 
 #include "vi2venc.h"
 #include "spspps_patch.h"
+#include "analog_pipe/analog_pipe.h"
+#include "analog_pipe/ap_ipc.h"
+#include "analog_pipe/ap_modules.h"
 
 #define max(a, b)  ((a)>(b) ? (a) : (b))
 
@@ -148,6 +151,10 @@ static ERRORTYPE MPPCallbackWrapper(void *cookie, MPP_CHN_S *pChn, MPP_EVENT_TYP
         {
             case MPP_EVENT_RELEASE_VIDEO_BUFFER:
             {
+                Vi2Venc_t *vv = (Vi2Venc_t *)cookie;
+                if (vv && vv->analogPipeActive && pEventData && vv->viDev >= 0 && vv->viChn >= 0) {
+                    AW_MPI_VI_ReleaseFrame(vv->viDev, vv->viChn, (VIDEO_FRAME_INFO_S *)pEventData);
+                }
                 break;
             }
             default:
@@ -808,13 +815,108 @@ ERRORTYPE vi2venc_prepare(Vi2Venc_t* vv, ViParams_t* viParams, VencParams_t* veP
 
     if ((vv->viDev >= 0 && vv->viChn >= 0) && vv->veChn >= 0)
     {
-        MPP_CHN_S ViChn = {MOD_ID_VIU, vv->viDev, vv->viChn};
-        MPP_CHN_S VeChn = {MOD_ID_VENC, 0, vv->veChn};
-
-        ret = AW_MPI_SYS_Bind(&ViChn, &VeChn);
+        ap_ipc_state_t ipc;
+        bool use_analog_pipe = ap_ipc_read(&ipc) && ipc.analog_active &&
+                               (ipc.t2_agc_norm || ipc.t2_line_slip || ipc.t2_click_map ||
+                                ipc.t2_mc_temporal || ipc.t2_chroma_map);
+        vv->analogPipeActive = use_analog_pipe;
+        if (use_analog_pipe) {
+            LOGI("vi2venc: enabling Tier 2 analog NV21 pipeline (non-tunnel mode, VE 3DNR=0)");
+            AW_MPI_VENC_Set3DNR(vv->veChn, 0);
+            ret = SUCCESS;
+        } else {
+            MPP_CHN_S ViChn = {MOD_ID_VIU, vv->viDev, vv->viChn};
+            MPP_CHN_S VeChn = {MOD_ID_VENC, 0, vv->veChn};
+            ret = AW_MPI_SYS_Bind(&ViChn, &VeChn);
+        }
     }
 
     return ret;
+}
+
+static void* vi2venc_analogProc(void *arg)
+{
+    Vi2Venc_t *vv = (Vi2Venc_t *)arg;
+    ap_pipeline_t pipe;
+    if (ap_pipeline_init(&pipe, (uint32_t)vv->viParams.width, (uint32_t)vv->viParams.height) != 0) {
+        LOGE("analogProc: ap_pipeline_init failed");
+        return NULL;
+    }
+
+    ap_pipeline_add(&pipe, ap_mod_agc_norm_create(NULL));
+    ap_pipeline_add(&pipe, ap_mod_line_slip_create(NULL));
+    ap_pipeline_add(&pipe, ap_mod_click_map_create(NULL));
+    ap_pipeline_add(&pipe, ap_mod_mc_temporal_create(NULL));
+    ap_pipeline_add(&pipe, ap_mod_chroma_map_create(NULL));
+
+    uint32_t frame_idx = 0;
+    ap_ipc_state_t ipc;
+    memset(&ipc, 0, sizeof(ipc));
+    ipc.cnr_db = 12.0f;
+    ipc.hlock_ok = 1;
+    ipc.t2_agc_norm = ipc.t2_line_slip = ipc.t2_click_map = ipc.t2_mc_temporal = ipc.t2_chroma_map = 1;
+
+    while (!vv->bExit) {
+        VIDEO_FRAME_INFO_S frameInfo;
+        memset(&frameInfo, 0, sizeof(frameInfo));
+        if (AW_MPI_VI_GetFrame(vv->viDev, vv->viChn, &frameInfo, 200) != SUCCESS) {
+            continue;
+        }
+
+        if ((frame_idx & 7u) == 0) {
+            ap_ipc_read(&ipc);
+            ap_pipeline_set_enabled(&pipe, "agc_norm", ipc.t2_agc_norm != 0);
+            ap_pipeline_set_enabled(&pipe, "line_slip", ipc.t2_line_slip != 0);
+            ap_pipeline_set_enabled(&pipe, "click_map", ipc.t2_click_map != 0);
+            ap_pipeline_set_enabled(&pipe, "mc_temporal", ipc.t2_mc_temporal != 0);
+            ap_pipeline_set_enabled(&pipe, "chroma_map", ipc.t2_chroma_map != 0);
+        }
+
+        uint32_t w = frameInfo.VFrame.mWidth ? frameInfo.VFrame.mWidth : (uint32_t)vv->viParams.width;
+        uint32_t h = frameInfo.VFrame.mHeight ? frameInfo.VFrame.mHeight : (uint32_t)vv->viParams.height;
+        uint32_t y_stride = frameInfo.VFrame.mStride[0] ? frameInfo.VFrame.mStride[0] : w;
+        uint32_t uv_stride = frameInfo.VFrame.mStride[1] ? frameInfo.VFrame.mStride[1] : w;
+
+        if (frameInfo.VFrame.mpVirAddr[0] && frameInfo.VFrame.mpVirAddr[1] &&
+            w == pipe.width && h == pipe.height) {
+            uint32_t y_sz = y_stride * h;
+            uint32_t uv_sz = uv_stride * (h / 2);
+
+            AW_MPI_SYS_MmzFlushCache(frameInfo.VFrame.mPhyAddr[0], frameInfo.VFrame.mpVirAddr[0], y_sz);
+            AW_MPI_SYS_MmzFlushCache(frameInfo.VFrame.mPhyAddr[1], frameInfo.VFrame.mpVirAddr[1], uv_sz);
+
+            ap_nv21_frame_t nv21 = {
+                .y = (uint8_t *)frameInfo.VFrame.mpVirAddr[0],
+                .uv = (uint8_t *)frameInfo.VFrame.mpVirAddr[1],
+                .width = w,
+                .height = h,
+                .y_stride = y_stride,
+                .uv_stride = uv_stride,
+                .pts_us = frameInfo.VFrame.mpts,
+                .field_parity = (uint8_t)(frame_idx & 1u),
+                .is_pal = ipc.is_pal,
+            };
+            ap_frame_meta_t meta;
+            memset(&meta, 0, sizeof(meta));
+            ap_noise_model_eval(&pipe.noise_model, ipc.cnr_db, &meta);
+            meta.fade_volatility_db = ipc.fade_vol_db;
+            meta.hlock_ok = (ipc.hlock_ok != 0);
+            meta.vloss = (ipc.vloss != 0);
+
+            ap_pipeline_process(&pipe, &nv21, &meta);
+
+            AW_MPI_SYS_MmzFlushCache(frameInfo.VFrame.mPhyAddr[0], frameInfo.VFrame.mpVirAddr[0], y_sz);
+            AW_MPI_SYS_MmzFlushCache(frameInfo.VFrame.mPhyAddr[1], frameInfo.VFrame.mpVirAddr[1], uv_sz);
+        }
+
+        if (AW_MPI_VENC_SendFrame(vv->veChn, &frameInfo, 100) != SUCCESS) {
+            AW_MPI_VI_ReleaseFrame(vv->viDev, vv->viChn, &frameInfo);
+        }
+        frame_idx++;
+    }
+
+    ap_pipeline_destroy(&pipe);
+    return NULL;
 }
 
 ERRORTYPE vi2venc_start(Vi2Venc_t* vv, vi2venc_threadProc proc)
@@ -839,6 +941,9 @@ ERRORTYPE vi2venc_start(Vi2Venc_t* vv, vi2venc_threadProc proc)
         }
 
         vv->bExit = false;
+        if (vv->analogPipeActive) {
+            pthread_create(&vv->analogThreadId, NULL, vi2venc_analogProc, (void *)vv);
+        }
         if( proc == NULL ) {
             proc = vi2venc_frameProc;
         }
@@ -854,6 +959,10 @@ ERRORTYPE vi2venc_stop(Vi2Venc_t* vv, bool all)
     LOGD("stop");
 
     vv->bExit = true;
+    if( vv->analogThreadId > 0 ) {
+        pthread_join(vv->analogThreadId, NULL);
+        vv->analogThreadId = 0;
+    }
     if( vv->threadId > 0 ) {
         pthread_join(vv->threadId, NULL);
         vv->threadId = 0;

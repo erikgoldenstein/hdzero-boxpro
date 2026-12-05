@@ -203,6 +203,8 @@ typedef struct Vi2Venc
     ViParams_t  viParams;
 
     pthread_t   threadId;
+    pthread_t   analogThreadId;
+    bool        analogPipeActive;
     VENC_CHN    veChn;
     bool        bExit;
     VencParams_t veParams;
