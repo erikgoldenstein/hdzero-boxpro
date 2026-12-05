@@ -215,3 +215,12 @@ int analog_ctrl_tick_ctrl(uint8_t *target_is_pal) {
     pthread_mutex_unlock(&g_ac_mutex);
     return fmt_sw;
 }
+
+void analog_ctrl_on_saturation_written(uint8_t reg_val) {
+    pthread_mutex_lock(&g_ac_mutex);
+    if (g_ac_inited) {
+        g_t1_ctrl.cfg.nominal_sat = reg_val;
+        g_t1_ctrl.cur_sat = reg_val;
+    }
+    pthread_mutex_unlock(&g_ac_mutex);
+}

@@ -1113,6 +1113,7 @@ void Set_Contrast(uint8_t con) {
 void Set_Saturation(uint8_t sat) {
     int8_t val = sat << 2;
     I2C_Write(ADDR_FPGA, 0x87, val);
+    analog_ctrl_on_saturation_written((uint8_t)val);
 }
 
 void Set_HT_status(uint8_t is_open, uint8_t frame_period, uint8_t sync_len) // frame_period unit = 2ms

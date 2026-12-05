@@ -12,6 +12,12 @@ void analog_ctrl_reset(uint8_t is_pal);
 void analog_ctrl_sync_settings(void);
 void analog_ctrl_publish_ipc(bool analog_active);
 
+/* Called whenever FPGA 0x87 (saturation) is written outside Tier 1, e.g. by
+ * Image Settings. Adopts it as the chroma roll-off nominal and as the current
+ * register value, so roll-off scales the user's choice instead of later
+ * slewing back to a stale nominal. */
+void analog_ctrl_on_saturation_written(uint8_t reg_val);
+
 /* Fast RSSI poll (~160-200 Hz via MMIO GPADC0, no I2C traffic) */
 void analog_ctrl_tick_rssi(void);
 
