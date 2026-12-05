@@ -288,8 +288,11 @@ static bool parse_long_value(const char *value, long *out) {
     if (!value || value[0] == '\0') {
         return false;
     }
+    // Same base rule as minIni ini_getl(): hex if the 2nd char is x/X, else
+    // decimal. (Base 0 would read a leading-zero value such as "010" as octal.)
+    int base = (value[1] == 'x' || value[1] == 'X') ? 16 : 10;
     char *end = NULL;
-    long v = strtol(value, &end, 0);
+    long v = strtol(value, &end, base);
     if (end == value) {
         return false;
     }
