@@ -57,6 +57,45 @@ int reg_write32(uint32_t addr, uint32_t val) {
 #endif
 }
 
+int reg_read32(uint32_t addr, uint32_t *val) {
+    if (!val)
+        return -1;
+#ifdef EMULATOR_BUILD
+    (void)addr;
+    *val = 0;
+    return 0;
+#else
+    static pthread_mutex_t mem_rd_mutex = PTHREAD_MUTEX_INITIALIZER;
+    static int mem_fd = -1;
+    static long page_size = 0;
+
+    pthread_mutex_lock(&mem_rd_mutex);
+    if (page_size == 0) {
+        page_size = sysconf(_SC_PAGESIZE);
+        if (page_size <= 0) {
+            page_size = 4096;
+        }
+    }
+    if (mem_fd < 0) {
+        mem_fd = open("/dev/mem", O_RDONLY | O_SYNC);
+    }
+    if (mem_fd >= 0) {
+        uint32_t page_mask = (uint32_t)(page_size - 1);
+        off_t page_base = (off_t)(addr & ~page_mask);
+        uint32_t page_off = addr & page_mask;
+        void *map = mmap(NULL, (size_t)page_size, PROT_READ, MAP_SHARED, mem_fd, page_base);
+        if (map != MAP_FAILED) {
+            *val = *(volatile uint32_t *)((uint8_t *)map + page_off);
+            munmap(map, (size_t)page_size);
+            pthread_mutex_unlock(&mem_rd_mutex);
+            return 0;
+        }
+    }
+    pthread_mutex_unlock(&mem_rd_mutex);
+    return -1;
+#endif
+}
+
 int system_exec(const char *command) {
     LOGI("System Execute: %s", command);
     return system(command);

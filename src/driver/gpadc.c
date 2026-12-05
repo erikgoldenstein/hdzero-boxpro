@@ -26,33 +26,13 @@ void gpadc_on(uint8_t is_on) {
 }
 
 int gpdac0_get() {
-    char buf[128];
-
-#ifndef EMULATOR_BUILD
+#ifdef EMULATOR_BUILD
+    return 2048;
+#else
+    uint32_t reg = 0;
+    if (reg_read32(0x05070080, &reg) == 0) {
+        return (int)(reg & 0x0FFFu);
+    }
     return -1;
 #endif
-
-    sprintf(buf, "awr 0x05070080 > %s", ADC0_FILE);
-    system(buf);
-    usleep(10 * 1000); // 10ms
-
-    FILE *file;
-    file = fopen(ADC0_FILE, "r");
-    if (file == NULL) {
-        LOGI("%s open failed", ADC0_FILE);
-        return 1;
-    }
-
-    uint32_t addr, reg;
-
-    if (fscanf(file, "read 0x%x:0x%x", &addr, &reg) == 2) {
-        fclose(file);
-        if (addr == 0x05070080)
-            return reg;
-        else
-            return -1;
-    }
-
-    fclose(file);
-    return -1;
 }
