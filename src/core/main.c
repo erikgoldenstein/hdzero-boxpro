@@ -58,6 +58,26 @@ SDL_mutex *global_sdl_mutex;
 
 int gif_cnt = 0;
 
+static void *thread_autoscan(void *ptr) {
+    (void)ptr;
+    for (;;) {
+        pthread_mutex_lock(&lvgl_mutex);
+        main_menu_show(true);
+        app_state_push(APP_STATE_SUBMENU);
+        submenu_enter();
+        pthread_mutex_unlock(&lvgl_mutex);
+
+        if (g_autoscan_exit)
+            break;
+
+        sleep(5);
+
+        if (g_autoscan_exit)
+            break;
+    }
+    return NULL;
+}
+
 static uint32_t boot_elapsed_ms(const struct timespec *t0) {
     struct timespec now;
     clock_gettime(CLOCK_MONOTONIC, &now);
@@ -101,8 +121,19 @@ void start_running(void) {
 
     if (source == SETTING_AUTOSCAN_SOURCE_HDZERO) { // HDZero
         g_source_info.source = SOURCE_HDZERO;
-        // Boot-time HDZero auto-scan is disabled; go to last channel or main menu.
-        if (g_setting.autoscan.status == SETTING_AUTOSCAN_STATUS_LAST) {
+        // Honour Auto Scan = On (only reached when booting to HDZero; the fast
+        // analog boot path never gets here). Go autoscan only if no dial
+        // up/down during initialization.
+        if ((g_setting.autoscan.status == SETTING_AUTOSCAN_STATUS_ON) && (g_init_done == 0)) {
+            pthread_t pid;
+            g_autoscan_exit = false;
+            if (pthread_create(&pid, NULL, thread_autoscan, NULL) == 0) {
+                pthread_detach(pid);
+            } else {
+                g_autoscan_exit = true;
+                app_state_push(APP_STATE_MAINMENU);
+            }
+        } else if (g_setting.autoscan.status == SETTING_AUTOSCAN_STATUS_LAST) {
             app_state_push(APP_STATE_VIDEO);
             app_switch_to_hdzero(true);
         } else {
